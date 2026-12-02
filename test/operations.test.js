@@ -84,6 +84,7 @@ test("toolDefinition renders JSON Schema, prose and annotations", () => {
   assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   assert.deepEqual(toolDefinition(submit, { openWorld: true }).annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
   assert.equal(toolDefinition(submit).outputSchema, undefined);
+  assert.equal(toolDefinition({ ...submit, description: "Upload files. Use only when asked." }).description, "Upload files. Use only when asked.");
 });
 
 test("operationIntents feeds renderSkill", () => {

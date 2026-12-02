@@ -42,6 +42,11 @@ export interface Operation<Context = any, Input = any, Output = any> extends Omi
   readonly name: string;
   /** A short human title, e.g. "List courses". */
   readonly title?: string;
+  /**
+   * The full tool description, for a source that writes it as one paragraph. Without it the
+   * description renders from the Intent fields with toolDescription.
+   */
+  readonly description?: string;
   readonly input: OperationSchema<unknown, Input>;
   /** Omitted when the result is not JSON, e.g. file bytes. */
   readonly output?: OperationSchema<unknown, Output>;
@@ -162,7 +167,7 @@ export function toolDefinition(
   return {
     name: `${options.prefix ?? ""}${operation.name}`,
     ...(operation.title === undefined ? {} : { title: operation.title }),
-    description: toolDescription(operation),
+    description: operation.description ?? toolDescription(operation),
     inputSchema: jsonSchema(operation.input, "input", target),
     ...(operation.output ? { outputSchema: jsonSchema(operation.output, "output", target) } : {}),
     annotations: {

@@ -63,7 +63,7 @@ export function toolDefinition(operation, options = {}) {
     return {
         name: `${options.prefix ?? ""}${operation.name}`,
         ...(operation.title === undefined ? {} : { title: operation.title }),
-        description: toolDescription(operation),
+        description: operation.description ?? toolDescription(operation),
         inputSchema: jsonSchema(operation.input, "input", target),
         ...(operation.output ? { outputSchema: jsonSchema(operation.output, "output", target) } : {}),
         annotations: {
