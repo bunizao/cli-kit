@@ -12,3 +12,5 @@ export * from "./report.js";
 export * from "./skills.js";
 export * from "./ui.js";
 export * from "./theme.js";
+export * from "./operations.js";
+export * from "./operation-command.js";

@@ -1,6 +1,6 @@
 {
   "name": "@bunizao/cli-kit",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Shared command-line contract for Bunizao CLI tools",
   "type": "module",
   "exports": {
@@ -23,6 +23,14 @@
     "./file-content": {
       "types": "./dist/file-content.d.ts",
       "import": "./dist/file-content.js"
+    },
+    "./operations": {
+      "types": "./dist/operations.d.ts",
+      "import": "./dist/operations.js"
+    },
+    "./operation-command": {
+      "types": "./dist/operation-command.d.ts",
+      "import": "./dist/operation-command.js"
     }
   },
   "files": [
@@ -47,7 +55,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "zod": "^4.6.7"
   },
   "license": "MIT",
   "repository": {
