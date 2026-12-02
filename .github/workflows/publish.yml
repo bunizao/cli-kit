@@ -31,4 +31,14 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match package version ${expected}"
             exit 1
           fi
-      - run: npm publish --access public --provenance
+      # Lets a release be re-run for its tag after the package is already on npm.
+      - name: Check whether this version is already on npm
+        id: npm
+        run: |
+          if npm view "@bunizao/cli-kit@$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.npm.outputs.published != 'true'
+        run: npm publish --access public --provenance
