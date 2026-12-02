@@ -27,6 +27,10 @@
     "./operations": {
       "types": "./dist/operations.d.ts",
       "import": "./dist/operations.js"
+    },
+    "./operation-command": {
+      "types": "./dist/operation-command.d.ts",
+      "import": "./dist/operation-command.js"
     }
   },
   "files": [

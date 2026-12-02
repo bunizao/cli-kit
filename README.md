@@ -298,7 +298,8 @@ render from them, and unicorn composes several sources' catalogs into one regist
 
 ```ts
 import { z } from "zod";
-import { defineCatalog, defineOperation, operationCommand, operationIntents, runOperation, toolDefinition } from "@bunizao/cli-kit/operations";
+import { defineCatalog, defineOperation, operationIntents, runOperation, toolDefinition } from "@bunizao/cli-kit/operations";
+import { operationCommand } from "@bunizao/cli-kit/operation-command";
 
 const due = defineOperation({
   name: "due",
@@ -331,7 +332,9 @@ operationIntents(catalog.operations); // Intent[] for renderSkill
   take several values. The schema still decides what is valid.
 - `defineCatalog` throws on a name that is not snake_case, a duplicate, or an `args` entry that is
   not an input property.
-- The module imports commander but no Node builtins, so it runs in Workers.
+- `@bunizao/cli-kit/operations` imports neither commander nor Node builtins, so a Worker can import
+  a catalog. `operationCommand` lives in `@bunizao/cli-kit/operation-command` (also exported from
+  the package root) because it needs commander.
 
 ## Consent page
 

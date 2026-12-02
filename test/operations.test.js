@@ -9,12 +9,12 @@ import {
   defineCatalog,
   defineOperation,
   findOperation,
-  operationCommand,
   operationIntents,
   operationsFor,
   runOperation,
   toolDefinition,
 } from "../dist/operations.js";
+import { operationCommand } from "../dist/operation-command.js";
 
 const ref = z.union([z.string().min(1), z.number().int().positive()]).describe("Unit code, name or id");
 
@@ -114,4 +114,10 @@ test("operationCommand parses arguments and options into the Operation's input",
   const described = commandsJson(program).commands;
   assert.equal(described.find((command) => command.name === "submit")?.mutating, true);
   assert.equal(described.find((command) => command.name === "due")?.mutating, false);
+});
+
+test("the operations module imports no commander, so a Worker bundle stays free of Node builtins", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../dist/operations.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /from "commander"/);
 });
