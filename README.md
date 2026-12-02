@@ -289,6 +289,50 @@ node evals/trigger.mjs \
 - This measures Codex, not Claude. Claude Code reads the same folder layout and frontmatter, but
   its routing can differ.
 
+## Operations
+
+An `Operation` is an Intent with a schema and a handler: everything one source can do, described
+once. Each CLI exports its Operations from its `/core`; its own commands, MCP tools and SKILL.md
+render from them, and unicorn composes several sources' catalogs into one registry.
+`@bunizao/cli-kit/operations` holds the type and the renderers.
+
+```ts
+import { z } from "zod";
+import { defineCatalog, defineOperation, operationCommand, operationIntents, runOperation, toolDefinition } from "@bunizao/cli-kit/operations";
+
+const due = defineOperation({
+  name: "due",
+  when: "deadlines",
+  what: "Items due in a date window.",
+  command: "example due [UNIT] --days 14",
+  input: z.object({ unit: z.string().optional(), days: z.number().int().default(14) }).strict(),
+  output: z.object({ due: z.array(z.object({ name: z.string() })) }),
+  args: ["unit"],
+  mutates: false,
+  run: async (client: ExampleClient, input) => ({ due: await client.due(input.unit, input.days) }),
+});
+export const catalog = defineCatalog("example", [due]);
+
+program.addCommand(operationCommand(due, { action: async (input, op) => print(await runOperation(op, client, input)) }));
+toolDefinition(due);              // { name, description, inputSchema, outputSchema, annotations }
+operationIntents(catalog.operations); // Intent[] for renderSkill
+```
+
+- Schemas are [Standard Schema](https://standardschema.dev) with Standard JSON Schema, which Zod 4
+  implements; cli-kit depends on no schema library.
+- `mutates` marks a change upstream and `destructive` one that cannot be undone. They set the MCP
+  annotations and mark the generated command `mutating`.
+- `needsLocalFilesystem` marks an Operation that reads or writes local files, such as submit or
+  download. `operationsFor(catalog, { filesystem: false })` drops them for a Worker.
+- `runOperation` validates the input, runs the handler and validates the output when there is an
+  output schema; a failure is an `OperationInputError` with the schema's issues.
+- `operationCommand` turns `args` into positional arguments and every other top-level property into
+  an option: booleans become flags (`--no-x` when the default is true), numbers are parsed, arrays
+  take several values. The schema still decides what is valid.
+- `defineCatalog` throws on a name that is not snake_case, a duplicate, or an `args` entry that is
+  not an input property.
+- The module imports commander but no Node builtins, so it runs in Workers.
+
 ## Consent page
 
 `@bunizao/cli-kit/consent` renders the page a remote MCP server shows when a client asks for access through OAuth. It uses no Node or DOM APIs, so a Cloudflare Worker can import it without pulling in the rest of cli-kit.
