@@ -22,7 +22,7 @@ export function reportError(error, format) {
         exit_code: exitCode,
     };
     return {
-        text: format === "json" ? `${JSON.stringify(envelope, null, 2)}\n` : stringifyYaml(envelope),
+        text: format === "json" ? `${JSON.stringify(envelope)}\n` : stringifyYaml(envelope),
         exitCode,
     };
 }

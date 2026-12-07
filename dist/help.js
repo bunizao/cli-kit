@@ -57,6 +57,12 @@ function formatHelp(command, helper, paint, terminal) {
     const width = helper.helpWidth ?? 80;
     const title = (text) => paint("bold", text);
     const list = (items) => {
+        if (!terminal) {
+            return items.map(item => {
+                const desc = tidy(item.description);
+                return desc ? `  ${item.term}  ${desc}` : `  ${item.term}`;
+            });
+        }
         const termWidth = Math.max(...items.map(item => helper.displayWidth(item.term)));
         return items.map(item => helper.formatItem(item.term, termWidth, tidy(item.description), helper));
     };
@@ -108,7 +114,11 @@ function formatHelp(command, helper, paint, terminal) {
     for (const [heading, children] of groups) {
         if (!children.length)
             continue;
-        blocks.push(title(heading), ...children.map(child => helper.formatItem(terms.get(child) ?? "", termWidth, tidy(helper.subcommandDescription(child)), helper)), "");
+        blocks.push(title(heading), ...children.map(child => {
+            const term = terms.get(child) ?? "";
+            const desc = tidy(helper.subcommandDescription(child));
+            return terminal ? helper.formatItem(term, termWidth, desc, helper) : desc ? `  ${term}  ${desc}` : `  ${term}`;
+        }), "");
     }
     // A section holding nothing but --help says nothing.
     const options = helper.visibleOptions(command);
