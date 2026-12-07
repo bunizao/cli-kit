@@ -76,6 +76,35 @@ test("ctrl+c during a spinner reaches the CLI's own SIGINT handler", () => {
     done.start("deploying");
     done.stop("deployed");
     assert.equal(process.listenerCount("SIGINT"), 0);
+
+    // Aborting the caller's signal stops the spinner, restores the cursor, and cleans up.
+    const ac = new AbortController();
+    const ttyOut = new PassThrough();
+    ttyOut.isTTY = true;
+    const readTty = collect(ttyOut);
+    const abortUi = createUi({ input: new PassThrough(), output: ttyOut, interactive: true, signal: ac.signal });
+    const abortSpin = abortUi.spinner();
+    abortSpin.start("waiting");
+    ac.abort();
+    assert.equal(process.listenerCount("SIGINT"), 0);
+    assert.match(readTty(), /\u001b\[\?25h/);
+    const afterAbort = readTty().length;
+    abortSpin.start("should not start");
+    assert.equal(readTty().length, afterAbort);
+
+    // Narrow terminals wrap notes cleanly and erase all wrapped spinner rows on stop.
+    const narrow = new PassThrough();
+    narrow.columns = 22;
+    const readNarrow = collect(narrow);
+    const narrowUi = createUi({ input: new PassThrough(), output: narrow, interactive: true });
+    narrowUi.note("This is a long note that must wrap neatly on narrow screens", "Plan");
+    for (const line of readNarrow().split("\n")) {
+      assert.ok(line.length <= 22, `note line exceeded 22 cols: ${JSON.stringify(line)}`);
+    }
+    const narrowSpin = narrowUi.spinner();
+    narrowSpin.start("a".repeat(50));
+    narrowSpin.stop("ok");
+    assert.match(readNarrow(), /\u001b\[2A\r\u001b\[J/);
   } finally {
     process.kill = kill;
   }
@@ -244,4 +273,84 @@ test("escape goes back on a back-enabled select and ctrl+c still cancels", async
 
   press(input, CTRL_C);
   await assert.rejects(() => ui.select("Unit", choices, { back: true }), (error) => error instanceof CliError && error.code === "cancelled");
+});
+
+test("note wraps CJK text within narrow terminal columns and multiline spinner clears all rows", () => {
+  const output = new PassThrough();
+  output.columns = 22;
+  const read = collect(output);
+  const ui = createUi({ input: new PassThrough(), output, interactive: true });
+
+  ui.note("中文".repeat(12), "Plan");
+  ui.note(`\u001b[31m${"中文".repeat(12)}\u001b[0m`, "Plan");
+  const rendered = read().replace(/\u001b\[[0-9;]*m/gu, "");
+  for (const line of rendered.split("\n").filter(Boolean)) {
+    let width = 0;
+    for (const ch of line) {
+      const cp = ch.codePointAt(0);
+      width += cp >= 0x2e80 && cp <= 0xa4cf ? 2 : 1;
+    }
+    assert.ok(width <= 22, `line exceeded 22 columns (width=${width}): ${line}`);
+  }
+
+  const spinOut = new PassThrough();
+  spinOut.isTTY = true;
+  spinOut.columns = 21;
+  const readSpin = collect(spinOut);
+  const spinUi = createUi({ input: new PassThrough(), output: spinOut, interactive: true });
+  const s = spinUi.spinner();
+  s.start(`line one\n${"中".repeat(21)}`);
+  s.stop("done");
+  const out = readSpin();
+  assert.match(out, /\u001b\[3A\r\u001b\[J/, "wide-character wrapped multiline spinner moves up 3 rows");
+  assert.match(out, /\u001b\[\?25h/, "spinner restores cursor on stop");
+
+  const zwjOut = new PassThrough();
+  zwjOut.isTTY = true;
+  zwjOut.columns = 21;
+  const readZwj = collect(zwjOut);
+  const zwjUi = createUi({ input: new PassThrough(), output: zwjOut, interactive: true });
+  const zwjSpin = zwjUi.spinner();
+  zwjSpin.start("👨‍👩‍👧‍👦".repeat(3));
+  zwjSpin.stop("done");
+  assert.doesNotMatch(readZwj(), /\u001b\[\d+A/, "ZWJ emoji spinner fitting on one row does not move cursor up");
+
+  const flagOut = new PassThrough();
+  flagOut.isTTY = true;
+  flagOut.columns = 21;
+  const readFlag = collect(flagOut);
+  const flagUi = createUi({ input: new PassThrough(), output: flagOut, interactive: true });
+  const flagSpin = flagUi.spinner();
+  flagSpin.start("🇦🇺".repeat(10));
+  flagSpin.stop("done");
+  assert.match(readFlag(), /\u001b\[1A\r\u001b\[J/, "wrapped flag emoji spinner moves up 1 row before clearing");
+
+  const copyOut = new PassThrough();
+  copyOut.isTTY = true;
+  copyOut.columns = 21;
+  const readCopy = collect(copyOut);
+  const copyUi = createUi({ input: new PassThrough(), output: copyOut, interactive: true });
+  const copySpin = copyUi.spinner();
+  copySpin.start("©".repeat(10));
+  copySpin.stop("done");
+  copySpin.start("🖥".repeat(10));
+  copySpin.stop("done");
+  assert.doesNotMatch(readCopy(), /\u001b\[\d+A/, "text-presentation © and 🖥 fit on one row without cursor-up");
+
+  const termOut = new PassThrough();
+  termOut.isTTY = true;
+  const readTerm = collect(termOut);
+  const termUi = createUi({ input: new PassThrough(), output: termOut, interactive: true });
+  const termSpin = termUi.spinner();
+  let sawSigterm = false;
+  const onSigterm = () => { sawSigterm = true; };
+  process.on("SIGTERM", onSigterm);
+  try {
+    termSpin.start("working");
+    process.emit("SIGTERM");
+    assert.equal(sawSigterm, true);
+    assert.match(readTerm(), /\u001b\[\?25h/, "SIGTERM restores hidden cursor");
+  } finally {
+    process.off("SIGTERM", onSigterm);
+  }
 });

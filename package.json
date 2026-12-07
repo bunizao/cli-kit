@@ -3,10 +3,67 @@
   "version": "0.11.0",
   "description": "Shared command-line contract for Bunizao CLI tools",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./arguments": {
+      "types": "./dist/arguments.d.ts",
+      "import": "./dist/arguments.js"
+    },
+    "./audience": {
+      "types": "./dist/audience.d.ts",
+      "import": "./dist/audience.js"
+    },
+    "./color": {
+      "types": "./dist/color.d.ts",
+      "import": "./dist/color.js"
+    },
+    "./confirm": {
+      "types": "./dist/confirm.d.ts",
+      "import": "./dist/confirm.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
+    "./help": {
+      "types": "./dist/help.d.ts",
+      "import": "./dist/help.js"
+    },
+    "./nouns": {
+      "types": "./dist/nouns.d.ts",
+      "import": "./dist/nouns.js"
+    },
+    "./output": {
+      "types": "./dist/output.d.ts",
+      "import": "./dist/output.js"
+    },
+    "./pool": {
+      "types": "./dist/pool.d.ts",
+      "import": "./dist/pool.js"
+    },
+    "./program": {
+      "types": "./dist/program.d.ts",
+      "import": "./dist/program.js"
+    },
+    "./report": {
+      "types": "./dist/report.d.ts",
+      "import": "./dist/report.js"
+    },
+    "./skills": {
+      "types": "./dist/skills.d.ts",
+      "import": "./dist/skills.js"
+    },
+    "./theme": {
+      "types": "./dist/theme.d.ts",
+      "import": "./dist/theme.js"
+    },
+    "./ui": {
+      "types": "./dist/ui.d.ts",
+      "import": "./dist/ui.js"
     },
     "./intents": {
       "types": "./dist/intents.d.ts",

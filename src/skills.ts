@@ -1,7 +1,12 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { stringify } from "yaml";
+let yamlStringify: ((value: unknown, options?: { lineWidth?: number }) => string) | undefined;
+function stringifyYaml(value: unknown, options?: { lineWidth?: number }): string {
+  yamlStringify ??= (createRequire(import.meta.url)("yaml") as typeof import("yaml")).stringify;
+  return yamlStringify(value, options);
+}
 
 import { EXIT_CODES } from "./errors.js";
 import type { Intent } from "./intents.js";
@@ -164,7 +169,7 @@ export function agentFiles(options: AgentFilesOptions): Record<string, string> {
     files[`${folder}/${dirname(COMMAND_REFERENCE)}/${name}`] = content;
   }
   if (options.openai) {
-    files[`${folder}/agents/openai.yaml`] = stringify(
+    files[`${folder}/agents/openai.yaml`] = stringifyYaml(
       {
         interface: {
           display_name: options.openai.displayName,
@@ -269,7 +274,7 @@ function commandRows(binary: string, command: CommandDescription, parents: reado
 }
 
 function stringifyFrontmatter(fields: Readonly<Record<string, string>>): string {
-  return `---\n${stringify(fields, { lineWidth: 0 })}---`;
+  return `---\n${stringifyYaml(fields, { lineWidth: 0 })}---`;
 }
 
 function markdownTable(headers: readonly string[], rows: readonly (readonly string[])[]): string {
