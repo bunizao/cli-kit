@@ -128,3 +128,16 @@ test("the CSP allows exactly the inline copy script", () => {
   assert.equal(SCRIPT_HASH, `sha256-${createHash("sha256").update(script).digest("base64")}`);
   assert.ok(CONSENT_HEADERS["content-security-policy"].includes(`script-src '${SCRIPT_HASH}'`));
 });
+
+test("submit feedback requires an explicit decision submitter, avoids form DOM clobbering, stays locked until pageshow, and scopes to action buttons", () => {
+  const html = consentPage(base);
+  const script = /<script>(.*)<\/script>/u.exec(html)[1];
+  assert.match(script, /if\(E\.hasAttribute\.call\(f,"data-submitting"\)\)\{e\.preventDefault\(\);return\}/u);
+  assert.doesNotMatch(script, /\.dataset\./u);
+  assert.match(script, /if\(!s\|\|s\.name!=="decision"\|\|\(s\.value!=="approve"&&s\.value!=="deny"\)\)return/u);
+  assert.doesNotMatch(script, /value=approve/u);
+  assert.doesNotMatch(script, /8000/u);
+  assert.match(script, /E\.querySelectorAll\.call\(f,"\.actions button"\)/u);
+  assert.match(script, /window\.addEventListener\("pageshow"/u);
+  assert.match(script, /\[data-sub\]/u);
+});
