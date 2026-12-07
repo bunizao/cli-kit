@@ -122,3 +122,11 @@ test("the operations module imports no commander, so a Worker bundle stays free 
   const source = await readFile(new URL("../dist/operations.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /from "commander"/);
 });
+
+test("findOperation returns the first matching operation even after in-place rename", () => {
+  const first = defineOperation({ name: "alpha", when: "a", what: "A.", input: z.object({}), mutates: false, run: async () => ({}) });
+  const second = defineOperation({ name: "beta", when: "b", what: "B.", input: z.object({}), mutates: false, run: async () => ({}) });
+  const cat = defineCatalog("demo", [first, second]);
+  first.name = "beta";
+  assert.equal(findOperation(cat, "beta"), first);
+});

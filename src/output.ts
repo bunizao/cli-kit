@@ -83,7 +83,14 @@ export async function writeOutput(text: string, options: { output?: string }): P
 function selectFields(value: unknown, fields: readonly string[]): unknown {
   if (Array.isArray(value)) return value.map((item) => selectFields(item, fields));
   if (!isRecord(value)) return value;
-  return Object.fromEntries(fields.filter((field) => field in value).map((field) => [field, value[field]]));
+  const picked: Record<string, unknown> = {};
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index] as string;
+    if (field in value) {
+      Object.defineProperty(picked, field, { value: value[field], enumerable: true, configurable: true, writable: true });
+    }
+  }
+  return picked;
 }
 
 /** Narrower than this and a column carries no information, so overflow is the lesser evil. */
@@ -99,32 +106,76 @@ function renderTable(value: unknown, columns?: readonly [string, string][], widt
   if (!rows.every(isRecord)) return `${rows.map(String).join("\n")}\n`;
 
   const selected = columns ?? columnsOf(rows);
-  const values = rows.map((row) => selected.map(([key]) => formatCell(valueAt(row, key))));
-  const natural = selected.map(([, label], index) =>
-    Math.max(label.length, ...values.map((row) => row[index]?.length ?? 0)),
-  );
+  const colCount = selected.length;
+  const keyPaths = new Array<readonly string[] | null>(colCount);
+  const keys = new Array<string>(colCount);
+  const labels = new Array<string>(colCount);
+  const natural = new Array<number>(colCount);
+  const isStatusCol = new Array<boolean>(colCount);
+
+  for (let c = 0; c < colCount; c += 1) {
+    const [key, label] = selected[c] as [string, string];
+    keys[c] = key;
+    labels[c] = label;
+    keyPaths[c] = key.includes(".") ? key.split(".") : null;
+    natural[c] = label.length;
+    isStatusCol[c] = theme !== undefined && c > 0 && STATUS_COLUMN.test(key);
+  }
+
+  const rowCount = rows.length;
+  const values = new Array<string[] | undefined>(rowCount);
+  for (let r = 0; r < rowCount; r += 1) {
+    if (!(r in rows)) continue;
+    const row = rows[r] as Record<string, unknown>;
+    const cells = new Array<string>(colCount);
+    for (let c = 0; c < colCount; c += 1) {
+      const cell = formatCell(valueAt(row, keys[c] as string, keyPaths[c] ?? null));
+      cells[c] = cell;
+      if (cell.length > (natural[c] as number)) natural[c] = cell.length;
+    }
+    values[r] = cells;
+  }
+
   const widths = fitWidths(natural, width);
+  const lastCol = colCount - 1;
   // Padding is measured on the plain text; colour is wrapped around the padded cell afterwards.
-  const line = (cells: readonly string[], paint: (cell: string, index: number) => string) =>
-    cells.map((cell, index) => {
-      const fitted = truncate(cell, widths[index] ?? 0);
-      return paint(index === cells.length - 1 ? fitted : fitted.padEnd(widths[index] ?? 0), index);
-    }).join(GAP).trimEnd();
-  const plain = (cell: string) => cell;
-  const cellPaint = theme
-    ? (cell: string, index: number) => index === 0 ? theme.key(cell) : STATUS_COLUMN.test(selected[index]?.[0] ?? "") ? theme.status(cell, tones) : cell
-    : plain;
-  const header = line(selected.map(([, label]) => label), theme ? cell => theme.dim(cell) : plain);
-  return `${header}\n${values.map(row => line(row, cellPaint)).join("\n")}\n`;
+  const renderLine = (cells: readonly string[], mode: 0 | 1 | 2): string => {
+    let line = "";
+    for (let c = 0; c < colCount; c += 1) {
+      if (c > 0) line += GAP;
+      const w = widths[c] ?? 0;
+      const cell = cells[c] as string;
+      const fitted = w > 0 && cell.length > w ? `${cell.slice(0, w - 1)}…` : cell;
+      const padded = c === lastCol ? fitted : fitted.padEnd(w);
+      if (mode === 1 && theme) {
+        line += theme.dim(padded);
+      } else if (mode === 2 && theme) {
+        line += c === 0 ? theme.key(padded) : isStatusCol[c] ? theme.status(padded, tones) : padded;
+      } else {
+        line += padded;
+      }
+    }
+    return line.trimEnd();
+  };
+
+  const out = new Array<string>(rowCount + 1);
+  out[0] = renderLine(labels, theme ? 1 : 0);
+  const bodyMode = theme ? 2 : 0;
+  for (let r = 0; r < rowCount; r += 1) {
+    const cells = values[r];
+    out[r + 1] = cells ? renderLine(cells, bodyMode) : "";
+  }
+  return `${out.join("\n")}\n`;
 }
 
 /** A column key may reach into a nested object, as "unit.code". */
-function valueAt(row: Record<string, unknown>, key: string): unknown {
+function valueAt(row: Record<string, unknown>, key: string, path: readonly string[] | null): unknown {
   if (key in row) return row[key];
+  if (!path) return undefined;
   let current: unknown = row;
-  for (const step of key.split(".")) {
+  for (let index = 0; index < path.length; index += 1) {
     if (!isRecord(current)) return undefined;
-    current = current[step];
+    current = current[path[index] as string];
   }
   return current;
 }
@@ -136,7 +187,11 @@ function valueAt(row: Record<string, unknown>, key: string): unknown {
  */
 function columnsOf(rows: readonly Record<string, unknown>[]): readonly [string, string][] {
   const keys = new Set<string>();
-  for (const row of rows) for (const key of Object.keys(row)) keys.add(key);
+  for (let i = 0; i < rows.length; i += 1) {
+    if (!(i in rows)) continue;
+    const row = rows[i];
+    if (isRecord(row)) for (const key of Object.keys(row)) keys.add(key);
+  }
   return [...keys].map((key) => [key, key]);
 }
 
@@ -146,20 +201,53 @@ function columnsOf(rows: readonly Record<string, unknown>[]): readonly [string, 
  */
 function fitWidths(natural: readonly number[], width?: number): number[] {
   const widths = [...natural];
-  if (!width || width <= 0) return widths;
-  const budget = width - GAP.length * (widths.length - 1);
-  let total = widths.reduce((sum, value) => sum + value, 0);
-  while (total > budget) {
-    const widest = widths.reduce((best, value, index) => (value > (widths[best] ?? 0) ? index : best), 0);
-    if ((widths[widest] ?? 0) <= MIN_COLUMN) break;
-    widths[widest] = (widths[widest] ?? 0) - 1;
-    total -= 1;
+  const n = widths.length;
+  if (!width || width <= 0 || n === 0) return widths;
+  const budget = width - GAP.length * (n - 1);
+  let total = 0;
+  for (let i = 0; i < n; i += 1) total += widths[i] as number;
+  let excess = total - budget;
+  if (excess <= 0) return widths;
+
+  // Water-fill exact equivalent of shaving the widest column (lowest index on ties) 1 char at a time, in O(C log C).
+  const order = Array.from({ length: n }, (_, index) => index).sort(
+    (a, b) => (widths[b] as number) - (widths[a] as number) || a - b,
+  );
+  let appliedPrefix = 0;
+  let appliedLevel = 0;
+  let rem = 0;
+  for (let k = 0; k < n && excess > 0; k += 1) {
+    const hi = widths[order[k] as number] as number;
+    if (hi <= MIN_COLUMN) break;
+    const nextVal = k + 1 < n ? (widths[order[k + 1] as number] as number) : MIN_COLUMN;
+    const lo = nextVal > MIN_COLUMN ? nextVal : MIN_COLUMN;
+    if (hi === lo) continue;
+    const count = k + 1;
+    const canShave = (hi - lo) * count;
+    if (excess >= canShave) {
+      appliedPrefix = count;
+      appliedLevel = lo;
+      rem = 0;
+      excess -= canShave;
+    } else {
+      const q = Math.floor(excess / count);
+      rem = excess % count;
+      appliedPrefix = count;
+      appliedLevel = hi - q;
+      excess = 0;
+    }
+  }
+  if (appliedPrefix > 0) {
+    if (rem === 0) {
+      for (let j = 0; j < appliedPrefix; j += 1) widths[order[j] as number] = appliedLevel;
+    } else {
+      const top = order.slice(0, appliedPrefix).sort((a, b) => a - b);
+      for (let j = 0; j < appliedPrefix; j += 1) {
+        widths[top[j] as number] = appliedLevel - (j < rem ? 1 : 0);
+      }
+    }
   }
   return widths;
-}
-
-function truncate(cell: string, width: number): string {
-  return width > 0 && cell.length > width ? `${cell.slice(0, width - 1)}…` : cell;
 }
 
 /** A cell is one line of a table, so nested values are flattened rather than dumped as JSON. */

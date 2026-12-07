@@ -26,33 +26,38 @@ export function operationCommand<Context, Output>(
   const properties = (schema.properties ?? {}) as Record<string, JsonProperty>;
   const required = new Set((schema.required ?? []) as string[]);
   const positional = operation.args ?? [];
+  const positionalSet = new Set(positional);
+  const positionalParsers: Array<((raw: string) => unknown) | undefined> = [];
   const command = new Command(options.name ?? operation.name.replaceAll("_", "-")).description(operation.what);
   if (operation.mutates || operation.destructive) mutating(command);
 
   for (const name of positional) {
     const property = properties[name] ?? {};
-    const variadic = isType(property, "array") ? "..." : "";
+    const info = inspectProperty(property);
+    const variadic = info.isArray ? "..." : "";
     const label = `${name}${variadic}`;
     command.argument(required.has(name) ? `<${label}>` : `[${label}]`, property.description ?? "");
+    positionalParsers.push(parser(info.isArray ? inspectProperty(property.items ?? {}) : info));
   }
 
   const flags = new Map<string, string>();
   for (const [name, property] of Object.entries(properties)) {
-    if (positional.includes(name)) continue;
+    if (positionalSet.has(name)) continue;
     const flag = kebab(name);
     flags.set(camel(flag), name);
     const description = property.description ?? "";
-    if (isType(property, "boolean") && !isType(property, "string")) {
+    const info = inspectProperty(property);
+    if (info.isBoolean && !info.isString) {
       command.addOption(new Option(property.default === true ? `--no-${flag}` : `--${flag}`, description));
       continue;
     }
-    const value = isType(property, "array") ? "<values...>" : "<value>";
+    const value = info.isArray ? "<values...>" : "<value>";
     const option = new Option(`--${flag} ${value}`, description);
     if (property.enum) option.choices(property.enum.map(String));
     if (property.default !== undefined) option.default(property.default);
     if (required.has(name)) option.makeOptionMandatory();
-    const parse = parser(isType(property, "array") ? property.items ?? {} : property);
-    if (parse && isType(property, "array")) {
+    const parse = parser(info.isArray ? inspectProperty(property.items ?? {}) : info);
+    if (parse && info.isArray) {
       option.argParser((raw: string, previous: unknown) => [...(Array.isArray(previous) ? previous : []), parse(raw)]);
     } else if (parse) {
       option.argParser((raw: string) => parse(raw));
@@ -63,12 +68,13 @@ export function operationCommand<Context, Output>(
   command.action(async (...values: unknown[]) => {
     const self = values.at(-1) as Command;
     const input: Record<string, unknown> = {};
-    positional.forEach((name, index) => {
+    for (let index = 0; index < positional.length; index += 1) {
+      const name = positional[index] as string;
       const value = values[index];
-      if (value === undefined) return;
-      const parse = parser(isType(properties[name] ?? {}, "array") ? properties[name]?.items ?? {} : properties[name] ?? {});
+      if (value === undefined) continue;
+      const parse = positionalParsers[index];
       input[name] = parse ? (Array.isArray(value) ? value.map((item) => parse(String(item))) : parse(String(value))) : value;
-    });
+    }
     for (const [key, value] of Object.entries(self.opts())) {
       const name = flags.get(key);
       if (name !== undefined && value !== undefined) input[name] = value;
@@ -87,25 +93,50 @@ interface JsonProperty {
   readonly description?: string;
 }
 
-function types(property: JsonProperty): string[] {
-  const own = property.type === undefined ? [] : Array.isArray(property.type) ? [...property.type] : [property.type as string];
-  return [...own, ...(property.anyOf ?? []).flatMap(types)];
+interface TypeFlags {
+  isArray: boolean;
+  isBoolean: boolean;
+  isString: boolean;
+  isNumber: boolean;
 }
 
-function isType(property: JsonProperty, type: string): boolean {
-  return types(property).some((candidate) => candidate === type || (type === "number" && candidate === "integer"));
+function collectTypes(property: JsonProperty, flags: TypeFlags): void {
+  const t = property.type;
+  if (typeof t === "string") {
+    if (t === "array") flags.isArray = true;
+    else if (t === "boolean") flags.isBoolean = true;
+    else if (t === "string") flags.isString = true;
+    else if (t === "number" || t === "integer") flags.isNumber = true;
+  } else if (Array.isArray(t)) {
+    for (let i = 0; i < t.length; i += 1) {
+      const candidate = t[i];
+      if (candidate === "array") flags.isArray = true;
+      else if (candidate === "boolean") flags.isBoolean = true;
+      else if (candidate === "string") flags.isString = true;
+      else if (candidate === "number" || candidate === "integer") flags.isNumber = true;
+    }
+  }
+  const anyOf = property.anyOf;
+  if (anyOf) {
+    for (let i = 0; i < anyOf.length; i += 1) collectTypes(anyOf[i] as JsonProperty, flags);
+  }
 }
+
+function inspectProperty(property: JsonProperty): TypeFlags {
+  const flags: TypeFlags = { isArray: false, isBoolean: false, isString: false, isNumber: false };
+  collectTypes(property, flags);
+  return flags;
+}
+
+const parseNumber = (raw: string): unknown => {
+  const value = Number(raw);
+  return raw.trim() === "" || Number.isNaN(value) ? raw : value;
+};
 
 // A reference such as `string | number` stays a string: the schema decides what an id looks like.
-function parser(property: JsonProperty): ((raw: string) => unknown) | undefined {
-  if (isType(property, "string")) return undefined;
-  if (isType(property, "number")) {
-    return (raw) => {
-      const value = Number(raw);
-      return raw.trim() === "" || Number.isNaN(value) ? raw : value;
-    };
-  }
-  return undefined;
+function parser(flags: TypeFlags): ((raw: string) => unknown) | undefined {
+  if (flags.isString) return undefined;
+  return flags.isNumber ? parseNumber : undefined;
 }
 
 function kebab(name: string): string {

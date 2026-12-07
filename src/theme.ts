@@ -42,6 +42,16 @@ const TONE_WORDS: readonly (readonly [Tone, RegExp])[] = [
   ["info", /\b(?:question|post|note|general|info)\b/iu],
 ];
 
+const TONE_CACHE_MAX = 1024;
+const toneCache = new Map<string, Tone | undefined>();
+
+function lookupOverride(normalized: string, overrides: Readonly<Record<string, Tone>>): Tone | undefined {
+  for (const [word, tone] of Object.entries(overrides)) {
+    if (word.toLowerCase() === normalized) return tone;
+  }
+  return undefined;
+}
+
 /**
  * The tone a status word carries. The vocabulary is the one learning sites share
  * ("overdue", "graded", "not started", "announcement"); a caller with its own words
@@ -51,9 +61,21 @@ export function toneOf(text: string, overrides?: Readonly<Record<string, Tone>>)
   const normalized = text.trim().toLowerCase();
   if (!normalized) return undefined;
   if (overrides) {
-    for (const [word, tone] of Object.entries(overrides)) if (word.toLowerCase() === normalized) return tone;
+    const custom = lookupOverride(normalized, overrides);
+    if (custom !== undefined) return custom;
   }
-  return TONE_WORDS.find(([, pattern]) => pattern.test(normalized))?.[0];
+  if (toneCache.has(normalized)) return toneCache.get(normalized);
+  let matched: Tone | undefined;
+  for (let i = 0; i < TONE_WORDS.length; i += 1) {
+    const entry = TONE_WORDS[i] as readonly [Tone, RegExp];
+    if (entry[1].test(normalized)) {
+      matched = entry[0];
+      break;
+    }
+  }
+  if (toneCache.size >= TONE_CACHE_MAX) toneCache.clear();
+  toneCache.set(normalized, matched);
+  return matched;
 }
 
 export function createTheme(enabled: boolean): Theme {

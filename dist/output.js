@@ -56,7 +56,14 @@ function selectFields(value, fields) {
         return value.map((item) => selectFields(item, fields));
     if (!isRecord(value))
         return value;
-    return Object.fromEntries(fields.filter((field) => field in value).map((field) => [field, value[field]]));
+    const picked = {};
+    for (let index = 0; index < fields.length; index += 1) {
+        const field = fields[index];
+        if (field in value) {
+            Object.defineProperty(picked, field, { value: value[field], enumerable: true, configurable: true, writable: true });
+        }
+    }
+    return picked;
 }
 /** Narrower than this and a column carries no information, so overflow is the lesser evil. */
 const MIN_COLUMN = 8;
@@ -70,30 +77,79 @@ function renderTable(value, columns, width, theme, tones) {
     if (!rows.every(isRecord))
         return `${rows.map(String).join("\n")}\n`;
     const selected = columns ?? columnsOf(rows);
-    const values = rows.map((row) => selected.map(([key]) => formatCell(valueAt(row, key))));
-    const natural = selected.map(([, label], index) => Math.max(label.length, ...values.map((row) => row[index]?.length ?? 0)));
+    const colCount = selected.length;
+    const keyPaths = new Array(colCount);
+    const keys = new Array(colCount);
+    const labels = new Array(colCount);
+    const natural = new Array(colCount);
+    const isStatusCol = new Array(colCount);
+    for (let c = 0; c < colCount; c += 1) {
+        const [key, label] = selected[c];
+        keys[c] = key;
+        labels[c] = label;
+        keyPaths[c] = key.includes(".") ? key.split(".") : null;
+        natural[c] = label.length;
+        isStatusCol[c] = theme !== undefined && c > 0 && STATUS_COLUMN.test(key);
+    }
+    const rowCount = rows.length;
+    const values = new Array(rowCount);
+    for (let r = 0; r < rowCount; r += 1) {
+        if (!(r in rows))
+            continue;
+        const row = rows[r];
+        const cells = new Array(colCount);
+        for (let c = 0; c < colCount; c += 1) {
+            const cell = formatCell(valueAt(row, keys[c], keyPaths[c] ?? null));
+            cells[c] = cell;
+            if (cell.length > natural[c])
+                natural[c] = cell.length;
+        }
+        values[r] = cells;
+    }
     const widths = fitWidths(natural, width);
+    const lastCol = colCount - 1;
     // Padding is measured on the plain text; colour is wrapped around the padded cell afterwards.
-    const line = (cells, paint) => cells.map((cell, index) => {
-        const fitted = truncate(cell, widths[index] ?? 0);
-        return paint(index === cells.length - 1 ? fitted : fitted.padEnd(widths[index] ?? 0), index);
-    }).join(GAP).trimEnd();
-    const plain = (cell) => cell;
-    const cellPaint = theme
-        ? (cell, index) => index === 0 ? theme.key(cell) : STATUS_COLUMN.test(selected[index]?.[0] ?? "") ? theme.status(cell, tones) : cell
-        : plain;
-    const header = line(selected.map(([, label]) => label), theme ? cell => theme.dim(cell) : plain);
-    return `${header}\n${values.map(row => line(row, cellPaint)).join("\n")}\n`;
+    const renderLine = (cells, mode) => {
+        let line = "";
+        for (let c = 0; c < colCount; c += 1) {
+            if (c > 0)
+                line += GAP;
+            const w = widths[c] ?? 0;
+            const cell = cells[c];
+            const fitted = w > 0 && cell.length > w ? `${cell.slice(0, w - 1)}…` : cell;
+            const padded = c === lastCol ? fitted : fitted.padEnd(w);
+            if (mode === 1 && theme) {
+                line += theme.dim(padded);
+            }
+            else if (mode === 2 && theme) {
+                line += c === 0 ? theme.key(padded) : isStatusCol[c] ? theme.status(padded, tones) : padded;
+            }
+            else {
+                line += padded;
+            }
+        }
+        return line.trimEnd();
+    };
+    const out = new Array(rowCount + 1);
+    out[0] = renderLine(labels, theme ? 1 : 0);
+    const bodyMode = theme ? 2 : 0;
+    for (let r = 0; r < rowCount; r += 1) {
+        const cells = values[r];
+        out[r + 1] = cells ? renderLine(cells, bodyMode) : "";
+    }
+    return `${out.join("\n")}\n`;
 }
 /** A column key may reach into a nested object, as "unit.code". */
-function valueAt(row, key) {
+function valueAt(row, key, path) {
     if (key in row)
         return row[key];
+    if (!path)
+        return undefined;
     let current = row;
-    for (const step of key.split(".")) {
+    for (let index = 0; index < path.length; index += 1) {
         if (!isRecord(current))
             return undefined;
-        current = current[step];
+        current = current[path[index]];
     }
     return current;
 }
@@ -104,9 +160,14 @@ function valueAt(row, key) {
  */
 function columnsOf(rows) {
     const keys = new Set();
-    for (const row of rows)
-        for (const key of Object.keys(row))
-            keys.add(key);
+    for (let i = 0; i < rows.length; i += 1) {
+        if (!(i in rows))
+            continue;
+        const row = rows[i];
+        if (isRecord(row))
+            for (const key of Object.keys(row))
+                keys.add(key);
+    }
     return [...keys].map((key) => [key, key]);
 }
 /**
@@ -115,21 +176,58 @@ function columnsOf(rows) {
  */
 function fitWidths(natural, width) {
     const widths = [...natural];
-    if (!width || width <= 0)
+    const n = widths.length;
+    if (!width || width <= 0 || n === 0)
         return widths;
-    const budget = width - GAP.length * (widths.length - 1);
-    let total = widths.reduce((sum, value) => sum + value, 0);
-    while (total > budget) {
-        const widest = widths.reduce((best, value, index) => (value > (widths[best] ?? 0) ? index : best), 0);
-        if ((widths[widest] ?? 0) <= MIN_COLUMN)
+    const budget = width - GAP.length * (n - 1);
+    let total = 0;
+    for (let i = 0; i < n; i += 1)
+        total += widths[i];
+    let excess = total - budget;
+    if (excess <= 0)
+        return widths;
+    // Water-fill exact equivalent of shaving the widest column (lowest index on ties) 1 char at a time, in O(C log C).
+    const order = Array.from({ length: n }, (_, index) => index).sort((a, b) => widths[b] - widths[a] || a - b);
+    let appliedPrefix = 0;
+    let appliedLevel = 0;
+    let rem = 0;
+    for (let k = 0; k < n && excess > 0; k += 1) {
+        const hi = widths[order[k]];
+        if (hi <= MIN_COLUMN)
             break;
-        widths[widest] = (widths[widest] ?? 0) - 1;
-        total -= 1;
+        const nextVal = k + 1 < n ? widths[order[k + 1]] : MIN_COLUMN;
+        const lo = nextVal > MIN_COLUMN ? nextVal : MIN_COLUMN;
+        if (hi === lo)
+            continue;
+        const count = k + 1;
+        const canShave = (hi - lo) * count;
+        if (excess >= canShave) {
+            appliedPrefix = count;
+            appliedLevel = lo;
+            rem = 0;
+            excess -= canShave;
+        }
+        else {
+            const q = Math.floor(excess / count);
+            rem = excess % count;
+            appliedPrefix = count;
+            appliedLevel = hi - q;
+            excess = 0;
+        }
+    }
+    if (appliedPrefix > 0) {
+        if (rem === 0) {
+            for (let j = 0; j < appliedPrefix; j += 1)
+                widths[order[j]] = appliedLevel;
+        }
+        else {
+            const top = order.slice(0, appliedPrefix).sort((a, b) => a - b);
+            for (let j = 0; j < appliedPrefix; j += 1) {
+                widths[top[j]] = appliedLevel - (j < rem ? 1 : 0);
+            }
+        }
     }
     return widths;
-}
-function truncate(cell, width) {
-    return width > 0 && cell.length > width ? `${cell.slice(0, width - 1)}…` : cell;
 }
 /** A cell is one line of a table, so nested values are flattened rather than dumped as JSON. */
 function formatCell(value) {
