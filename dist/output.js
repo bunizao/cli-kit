@@ -25,13 +25,32 @@ export function formatFromArgv(argv, isTty) {
     }
 }
 export function render(value, options) {
-    const filtered = options.fields?.length ? selectFields(value, options.fields) : value;
+    let projected = value;
+    if (options.fields?.length) {
+        projected = options.fieldPaths ? selectFieldPaths(projected, options.fields) : selectLiteralFields(projected, options.fields);
+    }
+    if (options.excludeFields?.length) {
+        projected = options.fieldPaths ? excludeFieldPaths(projected, options.excludeFields) : excludeLiteralFields(projected, options.excludeFields);
+    }
+    const filtered = options.omitEmpty ? stripEmptyValues(projected) : projected;
     if (options.format === "json") {
         return `${options.pretty === false ? JSON.stringify(filtered) : JSON.stringify(filtered, null, 2)}\n`;
     }
     if (options.format === "yaml")
         return stringifyYaml(filtered);
     return renderTable(filtered, options.columns, options.width, options.theme, options.tones);
+}
+/** Render structured output as tab-separated values with tabs and line breaks escaped. */
+export function renderTsv(value, options = {}) {
+    let projected = value;
+    if (options.fields?.length) {
+        projected = options.fieldPaths ? selectFieldPaths(projected, options.fields) : selectLiteralFields(projected, options.fields);
+    }
+    if (options.excludeFields?.length) {
+        projected = options.fieldPaths ? excludeFieldPaths(projected, options.excludeFields) : excludeLiteralFields(projected, options.excludeFields);
+    }
+    const filtered = options.omitEmpty ? stripEmptyValues(projected) : projected;
+    return formatTsv(filtered, options.columns);
 }
 export async function writeOutput(text, options) {
     if (options.output) {
@@ -51,19 +70,223 @@ export async function writeOutput(text, options) {
         process.stdout.write(text, finish);
     });
 }
-function selectFields(value, fields) {
+function defineSafe(target, key, value) {
+    Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+}
+function buildFieldTree(paths) {
+    const root = { leaf: false, children: new Map() };
+    for (const raw of paths) {
+        const parts = raw.split(".").filter(Boolean);
+        let node = root;
+        for (let i = 0; i < parts.length; i += 1) {
+            const part = parts[i];
+            let child = node.children.get(part);
+            if (!child) {
+                child = { leaf: false, children: new Map() };
+                node.children.set(part, child);
+            }
+            if (i === parts.length - 1)
+                child.leaf = true;
+            node = child;
+        }
+    }
+    return root;
+}
+function isPlainObject(value) {
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+function hasSelectableKey(obj, key) {
+    if (Object.hasOwn(obj, key))
+        return true;
+    if (key === "__proto__")
+        return false;
+    let proto = Object.getPrototypeOf(obj);
+    while (proto !== null && proto !== Object.prototype) {
+        if (Object.hasOwn(proto, key))
+            return true;
+        proto = Object.getPrototypeOf(proto);
+    }
+    return false;
+}
+function selectLiteralFields(value, fields) {
     if (Array.isArray(value))
-        return value.map((item) => selectFields(item, fields));
+        return value.map((item) => selectLiteralFields(item, fields));
     if (!isRecord(value))
         return value;
     const picked = {};
     for (let index = 0; index < fields.length; index += 1) {
         const field = fields[index];
-        if (field in value) {
-            Object.defineProperty(picked, field, { value: value[field], enumerable: true, configurable: true, writable: true });
+        if (hasSelectableKey(value, field))
+            defineSafe(picked, field, value[field]);
+    }
+    return picked;
+}
+/** Unwrap custom object-returning `toJSON()` (excluding primitive-returning ones like `Date`) so `excludeFields` cannot leak hidden fields. */
+function unwrapJsonRecord(value) {
+    if (typeof value.toJSON === "function") {
+        const serialized = value.toJSON();
+        if (isRecord(serialized) && serialized !== value)
+            return { target: serialized, unwrapped: true };
+    }
+    return { target: value, unwrapped: false };
+}
+function excludeLiteralFields(value, fields) {
+    if (Array.isArray(value))
+        return value.map((item) => excludeLiteralFields(item, fields));
+    if (!isRecord(value))
+        return value;
+    const { target, unwrapped } = unwrapJsonRecord(value);
+    const keys = Object.keys(target);
+    if (keys.length === 0)
+        return unwrapped ? target : value;
+    const omit = new Set(fields);
+    const kept = {};
+    let changed = false;
+    for (const key of keys) {
+        if (omit.has(key)) {
+            changed = true;
+            continue;
+        }
+        defineSafe(kept, key, target[key]);
+    }
+    return changed || unwrapped || isPlainObject(value) ? kept : value;
+}
+function includeByTree(value, tree) {
+    if (Array.isArray(value)) {
+        const out = [];
+        for (let i = 0; i < value.length; i += 1) {
+            const projected = includeByTree(value[i], tree);
+            if (projected !== undefined)
+                out.push(projected);
+        }
+        return value.length > 0 && out.length === 0 ? undefined : out;
+    }
+    if (!isRecord(value))
+        return undefined;
+    const picked = {};
+    for (const [key, child] of tree.children) {
+        if (!hasSelectableKey(value, key))
+            continue;
+        const raw = value[key];
+        if (child.leaf || child.children.size === 0) {
+            defineSafe(picked, key, raw);
+            continue;
+        }
+        if (Array.isArray(raw)) {
+            const nested = includeByTree(raw, child);
+            if (nested !== undefined)
+                defineSafe(picked, key, nested);
+            continue;
+        }
+        if (isRecord(raw)) {
+            const nested = includeByTree(raw, child);
+            if (nested !== undefined && isPlainObject(nested) && Object.keys(nested).length > 0) {
+                defineSafe(picked, key, nested);
+            }
         }
     }
     return picked;
+}
+function excludeByTree(value, tree) {
+    if (Array.isArray(value))
+        return value.map((item) => excludeByTree(item, tree));
+    if (!isRecord(value))
+        return value;
+    const { target, unwrapped } = unwrapJsonRecord(value);
+    const keys = Object.keys(target);
+    if (keys.length === 0)
+        return unwrapped ? target : value;
+    const kept = {};
+    let changed = false;
+    for (const key of keys) {
+        const child = tree.children.get(key);
+        if (child?.leaf) {
+            changed = true;
+            continue;
+        }
+        const raw = target[key];
+        const next = child && child.children.size > 0 ? excludeByTree(raw, child) : raw;
+        if (next !== raw)
+            changed = true;
+        defineSafe(kept, key, next);
+    }
+    return changed || unwrapped || isPlainObject(value) ? kept : value;
+}
+function selectFieldPaths(value, fields) {
+    const tree = buildFieldTree(fields);
+    if (tree.children.size === 0)
+        return Array.isArray(value) ? [] : {};
+    const projected = includeByTree(value, tree);
+    if (projected !== undefined)
+        return projected;
+    return Array.isArray(value) ? [] : {};
+}
+function excludeFieldPaths(value, fields) {
+    const tree = buildFieldTree(fields);
+    if (tree.children.size === 0)
+        return value;
+    return excludeByTree(value, tree);
+}
+/** Recursively omit null, undefined, empty string, empty array, and empty plain object fields. */
+export function stripEmptyValues(value) {
+    if (Array.isArray(value)) {
+        return value.map((item) => stripEmptyValues(item));
+    }
+    if (!isPlainObject(value))
+        return value;
+    const out = {};
+    for (const key of Object.keys(value)) {
+        const item = value[key];
+        if (item === null || item === undefined || item === "")
+            continue;
+        if (Array.isArray(item)) {
+            if (item.length === 0)
+                continue;
+            defineSafe(out, key, item.map((entry) => stripEmptyValues(entry)));
+            continue;
+        }
+        if (isPlainObject(item)) {
+            const cleaned = stripEmptyValues(item);
+            if (isPlainObject(cleaned) && Object.keys(cleaned).length === 0)
+                continue;
+            defineSafe(out, key, cleaned);
+            continue;
+        }
+        defineSafe(out, key, item);
+    }
+    return out;
+}
+function escapeTsvCell(cell) {
+    return cell.replace(/[\t\r\n]+/gu, " ");
+}
+function formatTsv(value, columns) {
+    const rows = Array.isArray(value) ? value : [value];
+    if (rows.length === 0)
+        return "";
+    if (!rows.every(isRecord))
+        return `${rows.map((row) => escapeTsvCell(String(row))).join("\n")}\n`;
+    const selected = columns ?? columnsOf(rows);
+    const colCount = selected.length;
+    const keys = selected.map(([key]) => key);
+    const keyPaths = keys.map((key) => (key.includes(".") ? key.split(".") : null));
+    const out = new Array(rows.length + 1);
+    out[0] = selected.map(([, label]) => escapeTsvCell(label)).join("\t");
+    for (let r = 0; r < rows.length; r += 1) {
+        if (!(r in rows)) {
+            out[r + 1] = "";
+            continue;
+        }
+        const row = rows[r];
+        const cells = new Array(colCount);
+        for (let c = 0; c < colCount; c += 1) {
+            cells[c] = escapeTsvCell(formatCell(valueAt(row, keys[c], keyPaths[c] ?? null)));
+        }
+        out[r + 1] = cells.join("\t");
+    }
+    return `${out.join("\n")}\n`;
 }
 /** Narrower than this and a column carries no information, so overflow is the lesser evil. */
 const MIN_COLUMN = 8;

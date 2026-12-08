@@ -165,16 +165,28 @@ export interface ToolDefinition {
  */
 export function toolDefinition(
   operation: Operation,
-  options: { readonly prefix?: string; readonly openWorld?: boolean; readonly target?: JsonSchemaTarget } = {},
+  options: {
+    readonly prefix?: string;
+    readonly openWorld?: boolean;
+    readonly target?: JsonSchemaTarget;
+    readonly includeOutputSchema?: boolean;
+    /** Omit the root `$schema` dialect URI when the consumer already knows the JSON Schema target. */
+    readonly omitSchemaUrl?: boolean;
+  } = {},
 ): ToolDefinition {
   const target = options.target ?? "draft-2020-12";
   const destructive = Boolean(operation.destructive);
+  const rawInput = jsonSchema(operation.input, "input", target);
+  const inputSchema = options.omitSchemaUrl ? omitRootSchemaUrl(rawInput) : rawInput;
+  const outputSchema = operation.output && options.includeOutputSchema !== false
+    ? (options.omitSchemaUrl ? omitRootSchemaUrl(jsonSchema(operation.output, "output", target)) : jsonSchema(operation.output, "output", target))
+    : undefined;
   return {
     name: `${options.prefix ?? ""}${operation.name}`,
     ...(operation.title === undefined ? {} : { title: operation.title }),
     description: operation.description ?? toolDescription(operation),
-    inputSchema: jsonSchema(operation.input, "input", target),
-    ...(operation.output ? { outputSchema: jsonSchema(operation.output, "output", target) } : {}),
+    inputSchema,
+    ...(outputSchema ? { outputSchema } : {}),
     annotations: {
       readOnlyHint: !operation.mutates && !destructive,
       destructiveHint: destructive,
@@ -182,6 +194,16 @@ export function toolDefinition(
       openWorldHint: options.openWorld ?? false,
     },
   };
+}
+
+function omitRootSchemaUrl(schema: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.hasOwn(schema, "$schema")) return schema;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(schema)) {
+    if (key === "$schema") continue;
+    Object.defineProperty(out, key, { value: schema[key], enumerable: true, configurable: true, writable: true });
+  }
+  return out;
 }
 
 /** The JSON Schema of an Operation's input or output. Throws when the schema library offers none. */

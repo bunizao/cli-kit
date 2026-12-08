@@ -45,15 +45,16 @@ export function mutating(command) {
 export function isMutating(command) {
     return mutations.has(command);
 }
-export function commandsJson(program) {
+export function commandsJson(program, options = {}) {
+    const compact = Boolean(options.compact);
     return {
         name: program.name(),
         version: program.version() ?? "",
         description: program.description(),
-        commands: program.commands.filter((command) => command.name() !== "help").map((command) => describe(command)),
+        commands: program.commands.filter((command) => command.name() !== "help").map((command) => describe(command, undefined, compact)),
     };
 }
-function describe(command, noun) {
+function describe(command, noun, compact = false) {
     const currentNoun = noun ?? command.name();
     const verb = noun && !ACTION_GROUPS.has(noun) ? command.name() : undefined;
     if (noun && ACTION_GROUPS.has(noun) && !ACTIONS[noun]?.has(command.name())) {
@@ -73,20 +74,48 @@ function describe(command, noun) {
     if (verb && shared && !shared.verbs.includes(verb)) {
         throw new Error(`Unsupported verb "${verb}" on shared noun "${noun}".`);
     }
+    const aliases = command.aliases();
+    const description = command.description();
+    const positionals = command.registeredArguments.map((argument) => describeArgument(argument, compact));
+    // Match help output: options created with .hideHelp() stay out of the description.
+    const options = command.options.filter((option) => !option.hidden).map((option) => describeOption(option, compact));
+    const isMut = mutations.has(command);
+    const children = command.commands.filter((child) => child.name() !== "help").map((child) => describe(child, currentNoun, compact));
+    if (compact) {
+        return {
+            name: command.name(),
+            ...(!noun ? { noun: currentNoun } : {}),
+            ...(verb ? { verb } : {}),
+            ...(aliases.length ? { aliases } : {}),
+            ...(description ? { description } : {}),
+            ...(positionals.length ? { positionals } : {}),
+            ...(options.length ? { options } : {}),
+            ...(isMut ? { mutating: true } : {}),
+            ...(children.length ? { commands: children } : {}),
+        };
+    }
     return {
         name: command.name(),
         noun: currentNoun,
         ...(verb ? { verb } : {}),
-        aliases: command.aliases(),
-        description: command.description(),
-        positionals: command.registeredArguments.map(describeArgument),
-        // Match help output: options created with .hideHelp() stay out of the description.
-        options: command.options.filter((option) => !option.hidden).map(describeOption),
-        mutating: mutations.has(command),
-        commands: command.commands.filter((child) => child.name() !== "help").map((child) => describe(child, currentNoun)),
+        aliases,
+        description,
+        positionals,
+        options,
+        mutating: isMut,
+        commands: children,
     };
 }
-function describeArgument(argument) {
+function describeArgument(argument, compact = false) {
+    if (compact) {
+        return {
+            name: argument.name(),
+            ...(argument.description ? { description: argument.description } : {}),
+            ...(argument.required ? { required: true } : {}),
+            ...(argument.variadic ? { variadic: true } : {}),
+            ...(argument.argChoices ? { enumValues: argument.argChoices } : {}),
+        };
+    }
     return {
         name: argument.name(),
         description: argument.description,
@@ -95,7 +124,16 @@ function describeArgument(argument) {
         ...(argument.argChoices ? { enumValues: argument.argChoices } : {}),
     };
 }
-function describeOption(option) {
+function describeOption(option, compact = false) {
+    if (compact) {
+        return {
+            flags: option.flags,
+            ...(option.description ? { description: option.description } : {}),
+            ...(option.required ? { required: true } : {}),
+            ...(option.variadic ? { variadic: true } : {}),
+            ...(option.argChoices ? { enumValues: option.argChoices } : {}),
+        };
+    }
     return {
         flags: option.flags,
         description: option.description,

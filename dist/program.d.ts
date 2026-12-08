@@ -39,4 +39,45 @@ export declare function createProgram(meta: {
 export declare function mutating(command: Command): Command;
 /** Whether `mutating` marked this command, for a CLI that describes its own command tree. */
 export declare function isMutating(command: Command): boolean;
-export declare function commandsJson(program: Command): ProgramDescription;
+export interface CompactPositionalDescription {
+    readonly name: string;
+    readonly description?: string;
+    readonly required?: true;
+    readonly variadic?: true;
+    readonly enumValues?: readonly string[];
+}
+export interface CompactOptionDescription {
+    readonly flags: string;
+    readonly description?: string;
+    readonly required?: true;
+    readonly variadic?: true;
+    readonly enumValues?: readonly string[];
+}
+export interface CompactCommandDescription {
+    readonly name: string;
+    readonly noun?: string;
+    readonly verb?: string;
+    readonly aliases?: readonly string[];
+    readonly description?: string;
+    readonly positionals?: readonly CompactPositionalDescription[];
+    readonly options?: readonly CompactOptionDescription[];
+    readonly mutating?: true;
+    readonly commands?: readonly CompactCommandDescription[];
+}
+export interface CompactProgramDescription {
+    readonly name: string;
+    readonly version: string;
+    readonly description: string;
+    readonly commands: readonly CompactCommandDescription[];
+}
+export interface CommandsJsonOptions {
+    /** Omit default empty arrays, empty descriptions, false flags, and redundant child `noun` keys. */
+    readonly compact?: boolean;
+}
+export declare function commandsJson(program: Command, options: {
+    readonly compact: true;
+}): CompactProgramDescription;
+export declare function commandsJson(program: Command, options?: {
+    readonly compact?: false;
+}): ProgramDescription;
+export declare function commandsJson(program: Command, options?: CommandsJsonOptions): ProgramDescription | CompactProgramDescription;

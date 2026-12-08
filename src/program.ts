@@ -87,16 +87,60 @@ export function isMutating(command: Command): boolean {
   return mutations.has(command);
 }
 
-export function commandsJson(program: Command): ProgramDescription {
+export interface CompactPositionalDescription {
+  readonly name: string;
+  readonly description?: string;
+  readonly required?: true;
+  readonly variadic?: true;
+  readonly enumValues?: readonly string[];
+}
+
+export interface CompactOptionDescription {
+  readonly flags: string;
+  readonly description?: string;
+  readonly required?: true;
+  readonly variadic?: true;
+  readonly enumValues?: readonly string[];
+}
+
+export interface CompactCommandDescription {
+  readonly name: string;
+  readonly noun?: string;
+  readonly verb?: string;
+  readonly aliases?: readonly string[];
+  readonly description?: string;
+  readonly positionals?: readonly CompactPositionalDescription[];
+  readonly options?: readonly CompactOptionDescription[];
+  readonly mutating?: true;
+  readonly commands?: readonly CompactCommandDescription[];
+}
+
+export interface CompactProgramDescription {
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly commands: readonly CompactCommandDescription[];
+}
+
+export interface CommandsJsonOptions {
+  /** Omit default empty arrays, empty descriptions, false flags, and redundant child `noun` keys. */
+  readonly compact?: boolean;
+}
+
+export function commandsJson(program: Command, options: { readonly compact: true }): CompactProgramDescription;
+export function commandsJson(program: Command, options?: { readonly compact?: false }): ProgramDescription;
+export function commandsJson(program: Command, options?: CommandsJsonOptions): ProgramDescription | CompactProgramDescription;
+export function commandsJson(program: Command, options: CommandsJsonOptions = {}): ProgramDescription | CompactProgramDescription {
+  const compact = Boolean(options.compact);
   return {
     name: program.name(),
     version: program.version() ?? "",
     description: program.description(),
-    commands: program.commands.filter((command) => command.name() !== "help").map((command) => describe(command)),
+    commands: program.commands.filter((command) => command.name() !== "help").map((command) => describe(command, undefined, compact)),
   };
 }
 
-function describe(command: Command, noun?: string): CommandDescription {
+function describe(command: Command, noun?: string, compact = false): CommandDescription {
   const currentNoun = noun ?? command.name();
   const verb = noun && !ACTION_GROUPS.has(noun) ? command.name() : undefined;
   if (noun && ACTION_GROUPS.has(noun) && !ACTIONS[noun]?.has(command.name())) {
@@ -117,21 +161,51 @@ function describe(command: Command, noun?: string): CommandDescription {
     throw new Error(`Unsupported verb "${verb}" on shared noun "${noun}".`);
   }
 
+  const aliases = command.aliases();
+  const description = command.description();
+  const positionals = command.registeredArguments.map((argument) => describeArgument(argument, compact));
+  // Match help output: options created with .hideHelp() stay out of the description.
+  const options = command.options.filter((option) => !option.hidden).map((option) => describeOption(option, compact));
+  const isMut = mutations.has(command);
+  const children = command.commands.filter((child) => child.name() !== "help").map((child) => describe(child, currentNoun, compact));
+
+  if (compact) {
+    return {
+      name: command.name(),
+      ...(!noun ? { noun: currentNoun } : {}),
+      ...(verb ? { verb } : {}),
+      ...(aliases.length ? { aliases } : {}),
+      ...(description ? { description } : {}),
+      ...(positionals.length ? { positionals } : {}),
+      ...(options.length ? { options } : {}),
+      ...(isMut ? { mutating: true } : {}),
+      ...(children.length ? { commands: children } : {}),
+    } as CommandDescription;
+  }
+
   return {
     name: command.name(),
     noun: currentNoun,
     ...(verb ? { verb } : {}),
-    aliases: command.aliases(),
-    description: command.description(),
-    positionals: command.registeredArguments.map(describeArgument),
-    // Match help output: options created with .hideHelp() stay out of the description.
-    options: command.options.filter((option) => !option.hidden).map(describeOption),
-    mutating: mutations.has(command),
-    commands: command.commands.filter((child) => child.name() !== "help").map((child) => describe(child, currentNoun)),
+    aliases,
+    description,
+    positionals,
+    options,
+    mutating: isMut,
+    commands: children,
   };
 }
 
-function describeArgument(argument: Argument): PositionalDescription {
+function describeArgument(argument: Argument, compact = false): PositionalDescription {
+  if (compact) {
+    return {
+      name: argument.name(),
+      ...(argument.description ? { description: argument.description } : {}),
+      ...(argument.required ? { required: true } : {}),
+      ...(argument.variadic ? { variadic: true } : {}),
+      ...(argument.argChoices ? { enumValues: argument.argChoices } : {}),
+    } as PositionalDescription;
+  }
   return {
     name: argument.name(),
     description: argument.description,
@@ -141,7 +215,16 @@ function describeArgument(argument: Argument): PositionalDescription {
   };
 }
 
-function describeOption(option: Option): OptionDescription {
+function describeOption(option: Option, compact = false): OptionDescription {
+  if (compact) {
+    return {
+      flags: option.flags,
+      ...(option.description ? { description: option.description } : {}),
+      ...(option.required ? { required: true } : {}),
+      ...(option.variadic ? { variadic: true } : {}),
+      ...(option.argChoices ? { enumValues: option.argChoices } : {}),
+    } as OptionDescription;
+  }
   return {
     flags: option.flags,
     description: option.description,

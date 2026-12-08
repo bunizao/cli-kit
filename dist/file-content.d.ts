@@ -41,11 +41,27 @@ export interface FileContent {
     readonly kind: "image" | "text" | "markdown" | "link";
     readonly content: FileContentBlock[];
 }
+export interface FileContentOptions {
+    readonly ai?: MarkdownConverter | undefined;
+    /** Opt-in token cleanup (inline base64 images, HTML script/style/svg boilerplate, Jupyter notebook extraction). */
+    readonly clean?: boolean | undefined;
+    /** Cap returned text length in characters, appending a continuation hint when truncated. */
+    readonly maxChars?: number | undefined;
+    /** Character offset to resume reading a truncated file. */
+    readonly offset?: number | undefined;
+    /** Return a compact Markdown heading outline instead of the full body when headings exist. */
+    readonly outline?: boolean | undefined;
+}
+/**
+ * Normalize Markdown to remove zero-information token bloat (inline base64 images,
+ * HTML comments outside code, zero-width spaces, excess blank lines) in strictly O(n) time
+ * while preserving fenced code blocks (CRLF, blank lines, trailing spaces, blockquote/list
+ * containers) verbatim, multiline inline code spans, Markdown hard breaks, and ZWJ joiners.
+ */
+export declare function cleanMarkdown(raw: string): string;
 /**
  * The file as tool-result content: an image block for images, the text itself for
  * plain-text files, Markdown for documents when `ai` is given, else a resource_link
  * (or a note, without a uri) saying the model cannot read it.
  */
-export declare function fileContent(file: FileInput, options?: {
-    readonly ai?: MarkdownConverter | undefined;
-}): Promise<FileContent>;
+export declare function fileContent(file: FileInput, options?: FileContentOptions): Promise<FileContent>;

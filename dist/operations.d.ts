@@ -116,6 +116,9 @@ export declare function toolDefinition(operation: Operation, options?: {
     readonly prefix?: string;
     readonly openWorld?: boolean;
     readonly target?: JsonSchemaTarget;
+    readonly includeOutputSchema?: boolean;
+    /** Omit the root `$schema` dialect URI when the consumer already knows the JSON Schema target. */
+    readonly omitSchemaUrl?: boolean;
 }): ToolDefinition;
 /** The JSON Schema of an Operation's input or output. Throws when the schema library offers none. */
 export declare function jsonSchema(schema: OperationSchema, side: "input" | "output", target?: JsonSchemaTarget): Record<string, unknown>;
