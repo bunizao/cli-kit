@@ -11,27 +11,32 @@ export function operationCommand(operation, options) {
     const properties = (schema.properties ?? {});
     const required = new Set((schema.required ?? []));
     const positional = operation.args ?? [];
+    const positionalSet = new Set(positional);
+    const positionalParsers = [];
     const command = new Command(options.name ?? operation.name.replaceAll("_", "-")).description(operation.what);
     if (operation.mutates || operation.destructive)
         mutating(command);
     for (const name of positional) {
         const property = properties[name] ?? {};
-        const variadic = isType(property, "array") ? "..." : "";
+        const info = inspectProperty(property);
+        const variadic = info.isArray ? "..." : "";
         const label = `${name}${variadic}`;
         command.argument(required.has(name) ? `<${label}>` : `[${label}]`, property.description ?? "");
+        positionalParsers.push(parser(info.isArray ? inspectProperty(property.items ?? {}) : info));
     }
     const flags = new Map();
     for (const [name, property] of Object.entries(properties)) {
-        if (positional.includes(name))
+        if (positionalSet.has(name))
             continue;
         const flag = kebab(name);
         flags.set(camel(flag), name);
         const description = property.description ?? "";
-        if (isType(property, "boolean") && !isType(property, "string")) {
+        const info = inspectProperty(property);
+        if (info.isBoolean && !info.isString) {
             command.addOption(new Option(property.default === true ? `--no-${flag}` : `--${flag}`, description));
             continue;
         }
-        const value = isType(property, "array") ? "<values...>" : "<value>";
+        const value = info.isArray ? "<values...>" : "<value>";
         const option = new Option(`--${flag} ${value}`, description);
         if (property.enum)
             option.choices(property.enum.map(String));
@@ -39,8 +44,8 @@ export function operationCommand(operation, options) {
             option.default(property.default);
         if (required.has(name))
             option.makeOptionMandatory();
-        const parse = parser(isType(property, "array") ? property.items ?? {} : property);
-        if (parse && isType(property, "array")) {
+        const parse = parser(info.isArray ? inspectProperty(property.items ?? {}) : info);
+        if (parse && info.isArray) {
             option.argParser((raw, previous) => [...(Array.isArray(previous) ? previous : []), parse(raw)]);
         }
         else if (parse) {
@@ -51,13 +56,14 @@ export function operationCommand(operation, options) {
     command.action(async (...values) => {
         const self = values.at(-1);
         const input = {};
-        positional.forEach((name, index) => {
+        for (let index = 0; index < positional.length; index += 1) {
+            const name = positional[index];
             const value = values[index];
             if (value === undefined)
-                return;
-            const parse = parser(isType(properties[name] ?? {}, "array") ? properties[name]?.items ?? {} : properties[name] ?? {});
+                continue;
+            const parse = positionalParsers[index];
             input[name] = parse ? (Array.isArray(value) ? value.map((item) => parse(String(item))) : parse(String(value))) : value;
-        });
+        }
         for (const [key, value] of Object.entries(self.opts())) {
             const name = flags.get(key);
             if (name !== undefined && value !== undefined)
@@ -67,24 +73,51 @@ export function operationCommand(operation, options) {
     });
     return command;
 }
-function types(property) {
-    const own = property.type === undefined ? [] : Array.isArray(property.type) ? [...property.type] : [property.type];
-    return [...own, ...(property.anyOf ?? []).flatMap(types)];
-}
-function isType(property, type) {
-    return types(property).some((candidate) => candidate === type || (type === "number" && candidate === "integer"));
-}
-// A reference such as `string | number` stays a string: the schema decides what an id looks like.
-function parser(property) {
-    if (isType(property, "string"))
-        return undefined;
-    if (isType(property, "number")) {
-        return (raw) => {
-            const value = Number(raw);
-            return raw.trim() === "" || Number.isNaN(value) ? raw : value;
-        };
+function collectTypes(property, flags) {
+    const t = property.type;
+    if (typeof t === "string") {
+        if (t === "array")
+            flags.isArray = true;
+        else if (t === "boolean")
+            flags.isBoolean = true;
+        else if (t === "string")
+            flags.isString = true;
+        else if (t === "number" || t === "integer")
+            flags.isNumber = true;
     }
-    return undefined;
+    else if (Array.isArray(t)) {
+        for (let i = 0; i < t.length; i += 1) {
+            const candidate = t[i];
+            if (candidate === "array")
+                flags.isArray = true;
+            else if (candidate === "boolean")
+                flags.isBoolean = true;
+            else if (candidate === "string")
+                flags.isString = true;
+            else if (candidate === "number" || candidate === "integer")
+                flags.isNumber = true;
+        }
+    }
+    const anyOf = property.anyOf;
+    if (anyOf) {
+        for (let i = 0; i < anyOf.length; i += 1)
+            collectTypes(anyOf[i], flags);
+    }
+}
+function inspectProperty(property) {
+    const flags = { isArray: false, isBoolean: false, isString: false, isNumber: false };
+    collectTypes(property, flags);
+    return flags;
+}
+const parseNumber = (raw) => {
+    const value = Number(raw);
+    return raw.trim() === "" || Number.isNaN(value) ? raw : value;
+};
+// A reference such as `string | number` stays a string: the schema decides what an id looks like.
+function parser(flags) {
+    if (flags.isString)
+        return undefined;
+    return flags.isNumber ? parseNumber : undefined;
 }
 function kebab(name) {
     return name.replace(/_/g, "-").replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();

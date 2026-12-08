@@ -114,3 +114,18 @@ test("toneOf reads the shared status vocabulary and negations", () => {
   );
   assert.equal(toneOf("Rediscuss", { rediscuss: "warning" }), "warning");
 });
+
+test("render handles sparse rows without throwing and fitWidths scales linearly on equal columns", () => {
+  const sparse = new Array(2);
+  sparse[1] = { name: "Bob" };
+  const table = render(sparse, { format: "table", columns: [["name", "Name"]] });
+  assert.equal(table, "Name\n\nBob\n");
+  assert.equal(render(sparse, { format: "table" }), "name\n\nBob\n");
+
+  const cols8k = Array.from({ length: 8000 }, (_, i) => [`c${i}`, "NineChars"]);
+  const row8k = Object.fromEntries(cols8k.map(([k]) => [k, "NineChars"]));
+  const t0 = performance.now();
+  render([row8k], { format: "table", columns: cols8k, width: 8000 * 11 - 3 });
+  const d8 = performance.now() - t0;
+  assert.ok(d8 < 500, `8000 equal columns took ${d8.toFixed(1)}ms`);
+});

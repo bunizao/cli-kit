@@ -65,6 +65,7 @@ const TEXT_EXTENSIONS = new Set([
   "cs", "go", "rs", "rb", "php", "swift", "scala", "hs", "ml", "r", "m", "sql", "sh", "css",
 ]);
 const GENERIC_TYPES = new Set(["", "application/octet-stream", "binary/octet-stream", "application/x-download", "application/force-download"]);
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * The file as tool-result content: an image block for images, the text itself for
@@ -86,8 +87,12 @@ export async function fileContent(file: FileInput, options: { readonly ai?: Mark
   const document = DOCUMENT_MIME_TYPES.has(mimeType);
   if (document && options.ai) {
     try {
-      // slice() gives a copy backed by a plain ArrayBuffer, which Blob requires.
-      const blob = new Blob([file.bytes.slice()], { type: mimeType });
+      // Avoid full buffer copy when bytes already span a plain ArrayBuffer.
+      const blobPart: BlobPart =
+        file.bytes.buffer instanceof ArrayBuffer
+          ? (file.bytes as Uint8Array<ArrayBuffer>)
+          : file.bytes.slice();
+      const blob = new Blob([blobPart], { type: mimeType });
       const result = await options.ai.toMarkdown({ name: file.name, blob }, { conversionOptions: { pdf: { metadata: false } } });
       if (result.format !== "error" && result.data?.trim()) {
         return { kind: "markdown", content: [{ type: "text", text: result.data }] };
@@ -101,7 +106,7 @@ export async function fileContent(file: FileInput, options: { readonly ai?: Mark
   // HTML, CSV and XML are documents too, but without a converter their raw text still beats a link.
   if (mimeType.startsWith("text/") || mimeType.endsWith("/json") || mimeType.endsWith("/xml") || TEXT_EXTENSIONS.has(extension)) {
     try {
-      return { kind: "text", content: [{ type: "text", text: new TextDecoder("utf-8", { fatal: true }).decode(file.bytes) }] };
+      return { kind: "text", content: [{ type: "text", text: utf8FatalDecoder.decode(file.bytes) }] };
     } catch {
       // Not UTF-8 after all: fall through to a link.
     }
@@ -119,6 +124,9 @@ function link(file: FileInput, mimeType: string, note: string): FileContent {
 }
 
 function base64(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
   let binary = "";
   for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
   return btoa(binary);

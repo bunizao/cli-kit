@@ -20,29 +20,10 @@ export const GRADE_STATUSES = ["graded", "ungraded", "unreleased", "not_submitte
 const GLOBAL_VALUE_FLAGS = new Set(["--fields", "-o", "--output"]);
 export function insertDefaultVerb(argv, nouns) {
     const result = [...argv];
-    const nounIndex = findNounIndex(result, nouns);
-    if (nounIndex === -1)
-        return result;
-    const spec = nouns.find((noun) => noun.name === result[nounIndex] || noun.aliases?.includes(result[nounIndex] ?? ""));
-    if (!spec)
-        return result;
-    result[nounIndex] = spec.name;
-    const next = result[nounIndex + 1];
-    if (next && spec.verbs.includes(next))
-        return result;
-    if (result.includes("--help") || result.includes("-h"))
-        return result;
-    const arity = countPositionals(result.slice(nounIndex + 1), spec.valueFlags ?? []);
-    const verb = spec.defaultByArity[arity];
-    if (!verb)
-        return result;
-    result.splice(nounIndex + 1, 0, verb);
-    return result;
-}
-function findNounIndex(argv, nouns) {
-    const names = new Set(nouns.flatMap((noun) => [noun.name, ...(noun.aliases ?? [])]));
-    for (let index = 0; index < argv.length; index += 1) {
-        const token = argv[index];
+    let nounIndex = -1;
+    let spec;
+    for (let index = 0; index < result.length; index += 1) {
+        const token = result[index];
         if (!token)
             continue;
         if (GLOBAL_VALUE_FLAGS.has(token)) {
@@ -51,26 +32,40 @@ function findNounIndex(argv, nouns) {
         }
         if (token.startsWith("-"))
             continue;
-        return names.has(token) ? index : -1;
+        spec = nouns.find((item) => item.name === token || item.aliases?.includes(token));
+        if (spec)
+            nounIndex = index;
+        break;
     }
-    return -1;
-}
-function countPositionals(argv, valueFlags) {
-    const flagsWithValues = new Set([...GLOBAL_VALUE_FLAGS, ...valueFlags]);
-    let count = 0;
+    if (nounIndex === -1 || !spec)
+        return result;
+    result[nounIndex] = spec.name;
+    const next = result[nounIndex + 1];
+    if (next && spec.verbs.includes(next))
+        return result;
+    for (let i = 0; i < result.length; i += 1) {
+        if (result[i] === "--help" || result[i] === "-h")
+            return result;
+    }
+    const valueFlags = spec.valueFlags?.length ? new Set([...GLOBAL_VALUE_FLAGS, ...spec.valueFlags]) : GLOBAL_VALUE_FLAGS;
+    let arity = 0;
     let terminated = false;
-    for (let index = 0; index < argv.length; index += 1) {
-        const token = argv[index];
+    for (let index = nounIndex + 1; index < result.length; index += 1) {
+        const token = result[index];
         if (token === "--") {
             terminated = true;
             continue;
         }
-        if (!terminated && token && flagsWithValues.has(token)) {
+        if (!terminated && token && valueFlags.has(token)) {
             index += 1;
             continue;
         }
         if (terminated || (token && !token.startsWith("-")))
-            count += 1;
+            arity += 1;
     }
-    return count;
+    const verb = spec.defaultByArity[arity];
+    if (!verb)
+        return result;
+    result.splice(nounIndex + 1, 0, verb);
+    return result;
 }

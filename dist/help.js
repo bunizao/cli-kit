@@ -81,20 +81,34 @@ function formatHelp(command, helper, paint, terminal) {
         blocks.push(title("Arguments"), ...list(args.map(argument => ({ term: paint("bold", helper.argumentTerm(argument)), description: helper.argumentDescription(argument) }))), "");
     }
     // The implicit help command is not one of `command.commands`; the footer already says how to get help.
-    const commands = helper.visibleCommands(command).filter(child => command.commands.includes(child));
+    const ownCommands = new Set(command.commands);
+    const commands = helper.visibleCommands(command).filter(child => ownCommands.has(child));
     const groups = new Map();
     for (const heading of sectionOrder.get(command) ?? [])
         groups.set(heading, []);
     const placed = [...commands].sort((a, b) => (sectionRank.get(a) ?? Infinity) - (sectionRank.get(b) ?? Infinity));
     for (const child of placed) {
         const heading = sections.get(child) ?? "Commands";
-        groups.set(heading, [...(groups.get(heading) ?? []), child]);
+        let bucket = groups.get(heading);
+        if (!bucket) {
+            bucket = [];
+            groups.set(heading, bucket);
+        }
+        bucket.push(child);
     }
-    const termWidth = commands.length ? Math.max(...commands.map(child => helper.displayWidth(subcommandTerm(child, paint)))) : 0;
+    const terms = new Map();
+    let termWidth = 0;
+    for (const child of commands) {
+        const term = subcommandTerm(child, paint);
+        terms.set(child, term);
+        const w = helper.displayWidth(term);
+        if (w > termWidth)
+            termWidth = w;
+    }
     for (const [heading, children] of groups) {
         if (!children.length)
             continue;
-        blocks.push(title(heading), ...children.map(child => helper.formatItem(subcommandTerm(child, paint), termWidth, tidy(helper.subcommandDescription(child)), helper)), "");
+        blocks.push(title(heading), ...children.map(child => helper.formatItem(terms.get(child) ?? "", termWidth, tidy(helper.subcommandDescription(child)), helper)), "");
     }
     // A section holding nothing but --help says nothing.
     const options = helper.visibleOptions(command);

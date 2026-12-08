@@ -88,7 +88,12 @@ export function defineCatalog<Context>(source: string, operations: readonly Oper
 }
 
 export function findOperation<Context>(catalog: Catalog<Context>, name: string): Operation<Context> | undefined {
-  return catalog.operations.find((operation) => operation.name === name);
+  const ops = catalog.operations;
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i]!;
+    if (op.name === name) return op;
+  }
+  return undefined;
 }
 
 /** What a host can run: a Worker has no filesystem, so it drops the Operations that need one. */
@@ -212,7 +217,7 @@ function catalogProblems(source: string, operations: readonly Operation[]): stri
     if (operation.destructive && !operation.mutates) problems.push(`${operation.name}: destructive but not mutates`);
     if (operation.args?.length) {
       const convert = operation.input["~standard"].jsonSchema;
-      const properties = convert ? (convert.input({ target: "draft-2020-12" }).properties ?? {}) as Record<string, unknown> : undefined;
+      const properties = convert ? (jsonSchema(operation.input, "input", "draft-2020-12").properties ?? {}) as Record<string, unknown> : undefined;
       for (const arg of operation.args) {
         if (properties && !Object.hasOwn(properties, arg)) problems.push(`${operation.name}: argument "${arg}" is not an input property`);
       }
