@@ -1,6 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { stringify } from "yaml";
+let yamlStringify;
+function stringifyYaml(value, options) {
+    yamlStringify ??= createRequire(import.meta.url)("yaml").stringify;
+    return yamlStringify(value, options);
+}
 import { EXIT_CODES } from "./errors.js";
 /** Where agentFiles puts the full command tree, relative to the skill folder; SKILL.md links to it. */
 export const COMMAND_REFERENCE = "references/commands.md";
@@ -95,7 +100,7 @@ export function agentFiles(options) {
         files[`${folder}/${dirname(COMMAND_REFERENCE)}/${name}`] = content;
     }
     if (options.openai) {
-        files[`${folder}/agents/openai.yaml`] = stringify({
+        files[`${folder}/agents/openai.yaml`] = stringifyYaml({
             interface: {
                 display_name: options.openai.displayName,
                 short_description: options.openai.shortDescription,
@@ -196,7 +201,7 @@ function commandRows(binary, command, parents = []) {
     return [row, ...command.commands.flatMap((child) => commandRows(binary, child, path))];
 }
 function stringifyFrontmatter(fields) {
-    return `---\n${stringify(fields, { lineWidth: 0 })}---`;
+    return `---\n${stringifyYaml(fields, { lineWidth: 0 })}---`;
 }
 function markdownTable(headers, rows) {
     return [

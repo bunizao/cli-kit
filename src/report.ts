@@ -1,7 +1,13 @@
-import { stringify as stringifyYaml } from "yaml";
+import { createRequire } from "node:module";
 
 import { exitCodeFor, normalizeError } from "./errors.js";
 import type { OutputFormat } from "./output.js";
+
+let yamlStringify: ((value: unknown) => string) | undefined;
+function stringifyYaml(value: unknown): string {
+  yamlStringify ??= (createRequire(import.meta.url)("yaml") as typeof import("yaml")).stringify;
+  return yamlStringify(value);
+}
 
 export function reportError(
   error: unknown,

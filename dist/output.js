@@ -1,6 +1,11 @@
 import { writeFile } from "node:fs/promises";
-import { stringify as stringifyYaml } from "yaml";
+import { createRequire } from "node:module";
 import { CliError } from "./errors.js";
+let yamlStringify;
+function stringifyYaml(value) {
+    yamlStringify ??= createRequire(import.meta.url)("yaml").stringify;
+    return yamlStringify(value);
+}
 export function resolveFormat(options, isTty) {
     const selected = [options.json && "json", options.yaml && "yaml", options.table && "table"].filter(Boolean);
     if (selected.length > 1) {

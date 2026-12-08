@@ -2,10 +2,21 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as clack from "@clack/prompts";
 import { isAgentEnvironment } from "./audience.js";
 import { colorEnabled, painter } from "./color.js";
 import { CliError } from "./errors.js";
+let cachedClack;
+async function loadClack() {
+    if (!cachedClack) {
+        cachedClack = await import("@clack/prompts");
+    }
+    return cachedClack;
+}
+const SPINNER_FRAMES = ["◒", "◐", "◓", "◑"];
+const ANSI_PATTERN = /\u001b\[[0-9;]*m/gu;
+function stripAnsi(text) {
+    return text.replace(ANSI_PATTERN, "");
+}
 /** What `select` resolves when the person presses Escape on a prompt opened with `back: true`. */
 export const BACK = Symbol("cli-kit.back");
 export const AUTOCOMPLETE_FROM = 8;
@@ -30,6 +41,209 @@ export function createUi(options = {}) {
     const common = { input, output: drawn, ...(options.signal ? { signal: options.signal } : {}) };
     const plain = (text) => drawn.write(`${text}\n`);
     const paint = painter(colorEnabled(output, options.env));
+    const bar = () => paint("gray", "│");
+    const drawLog = (symbol, message) => {
+        const lines = message.split("\n");
+        const head = `${bar()}\n${symbol}  ${lines[0] ?? ""}\n`;
+        const tail = lines.slice(1).map(line => `${bar()}  ${line}\n`).join("");
+        drawn.write(head + tail);
+    };
+    const getColumns = () => {
+        const cols = output.columns;
+        return typeof cols === "number" && Number.isFinite(cols) && cols > 0 ? cols : 80;
+    };
+    const charDisplayWidth = (ch) => {
+        const cp = ch.codePointAt(0) ?? 0;
+        if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f))
+            return 0;
+        if (/^\p{Mn}|\p{Me}|\p{Cf}$/u.test(ch))
+            return 0;
+        if ((cp >= 0x1100 && cp <= 0x115f)
+            || cp === 0x2329 || cp === 0x232a
+            || (cp >= 0x2e80 && cp <= 0x303e)
+            || (cp >= 0x3040 && cp <= 0xa4cf)
+            || (cp >= 0xac00 && cp <= 0xd7a3)
+            || (cp >= 0xf900 && cp <= 0xfaff)
+            || (cp >= 0xfe10 && cp <= 0xfe19)
+            || (cp >= 0xfe30 && cp <= 0xfe6f)
+            || (cp >= 0xff01 && cp <= 0xff60)
+            || (cp >= 0xffe0 && cp <= 0xffe6)
+            || (cp >= 0x20000 && cp <= 0x3fffd)) {
+            return 2;
+        }
+        return 1;
+    };
+    const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const graphemeWidth = (grapheme) => {
+        if (!grapheme)
+            return 0;
+        const firstCp = grapheme.codePointAt(0) ?? 0;
+        if (firstCp <= 0x1f || (firstCp >= 0x7f && firstCp <= 0x9f))
+            return 0;
+        if (grapheme.includes("\u200d")
+            || /\p{Emoji_Presentation}|[\u{1F1E6}-\u{1F1FF}]|\u20e3|\ufe0f/u.test(grapheme))
+            return 2;
+        if (/^(?:\p{Mn}|\p{Me}|\p{Cf})+$/u.test(grapheme))
+            return 0;
+        return charDisplayWidth(String.fromCodePoint(firstCp));
+    };
+    const displayWidth = (text) => {
+        let w = 0;
+        for (const { segment } of graphemeSegmenter.segment(stripAnsi(text)))
+            w += graphemeWidth(segment);
+        return w;
+    };
+    const wrappedRows = (line, cols) => {
+        const safeCols = Math.max(1, cols);
+        let totalRows = 0;
+        for (const seg of stripAnsi(line).split("\n")) {
+            let rows = 1;
+            let col = 0;
+            for (const { segment } of graphemeSegmenter.segment(seg)) {
+                const w = graphemeWidth(segment);
+                if (w === 0)
+                    continue;
+                if (col + w > safeCols && col > 0) {
+                    rows += 1;
+                    col = w;
+                }
+                else {
+                    col += w;
+                }
+            }
+            totalRows += rows;
+        }
+        return Math.max(1, totalRows);
+    };
+    const tokenizeAnsi = (raw) => {
+        const tokens = [];
+        const re = /\u001b\[[0-9;]*m/gu;
+        let last = 0;
+        let match;
+        while ((match = re.exec(raw)) !== null) {
+            if (match.index > last) {
+                for (const { segment } of graphemeSegmenter.segment(raw.slice(last, match.index))) {
+                    tokens.push({ char: segment, width: graphemeWidth(segment) });
+                }
+            }
+            tokens.push({ ansi: match[0], width: 0 });
+            last = match.index + match[0].length;
+        }
+        if (last < raw.length) {
+            for (const { segment } of graphemeSegmenter.segment(raw.slice(last))) {
+                tokens.push({ char: segment, width: graphemeWidth(segment) });
+            }
+        }
+        return tokens;
+    };
+    const truncateToWidth = (text, maxWidth) => {
+        if (displayWidth(text) <= maxWidth)
+            return text;
+        if (maxWidth <= 1)
+            return "…";
+        let out = "";
+        let w = 0;
+        let openStyle = false;
+        for (const tok of tokenizeAnsi(text)) {
+            if (tok.ansi !== undefined) {
+                out += tok.ansi;
+                openStyle = tok.ansi !== "\u001b[0m" && tok.ansi !== "\u001b[m";
+                continue;
+            }
+            if (w + tok.width > maxWidth - 1)
+                break;
+            out += tok.char;
+            w += tok.width;
+        }
+        return `${out}${openStyle ? "\u001b[0m" : ""}…`;
+    };
+    const wrapPlain = (text, maxWidth) => {
+        const out = [];
+        for (const raw of text.split("\n")) {
+            if (displayWidth(raw) <= maxWidth || maxWidth < 1) {
+                out.push(raw);
+                continue;
+            }
+            const tokens = tokenizeAnsi(raw);
+            let activeStyles = [];
+            const applyStyle = (seq) => {
+                if (seq === "\u001b[0m" || seq === "\u001b[m")
+                    activeStyles = [];
+                else
+                    activeStyles.push(seq);
+            };
+            let i = 0;
+            while (i < tokens.length) {
+                let lineOut = activeStyles.join("");
+                let lineW = 0;
+                let lastSpaceLineOut = "";
+                let lastSpaceNextIdx = -1;
+                let lastSpaceStyles = [];
+                let hasVisible = false;
+                while (i < tokens.length) {
+                    const tok = tokens[i];
+                    if (tok.ansi !== undefined) {
+                        lineOut += tok.ansi;
+                        applyStyle(tok.ansi);
+                        i += 1;
+                        continue;
+                    }
+                    if (lineW + tok.width > maxWidth && hasVisible)
+                        break;
+                    if (tok.char === " " && hasVisible) {
+                        lastSpaceLineOut = lineOut;
+                        lastSpaceNextIdx = i + 1;
+                        lastSpaceStyles = [...activeStyles];
+                    }
+                    lineOut += tok.char;
+                    lineW += tok.width;
+                    hasVisible = true;
+                    i += 1;
+                }
+                if (i < tokens.length && lastSpaceNextIdx !== -1 && lastSpaceLineOut.length > 0) {
+                    lineOut = lastSpaceLineOut;
+                    i = lastSpaceNextIdx;
+                    activeStyles = lastSpaceStyles;
+                    while (i < tokens.length && tokens[i].char === " ")
+                        i += 1;
+                }
+                else {
+                    // Consume trailing style codes that belong to the end of this line before resetting.
+                    while (i < tokens.length && tokens[i].ansi !== undefined) {
+                        const seq = tokens[i].ansi;
+                        lineOut += seq;
+                        applyStyle(seq);
+                        i += 1;
+                    }
+                    while (i < tokens.length && tokens[i].char === " ")
+                        i += 1;
+                }
+                if (activeStyles.length > 0 && i < tokens.length)
+                    lineOut += "\u001b[0m";
+                out.push(lineOut);
+            }
+        }
+        return out.length ? out : [""];
+    };
+    const drawNote = (message, title = "") => {
+        const cols = getColumns();
+        const maxContent = Math.max(1, cols - 6);
+        const lines = wrapPlain(message, maxContent);
+        const safeTitle = truncateToWidth(title, maxContent);
+        const titleW = displayWidth(safeTitle);
+        const width = Math.min(maxContent, Math.max(titleW, ...lines.map(displayWidth), 1));
+        const titleBar = safeTitle
+            ? `${safeTitle} ${paint("gray", `${"─".repeat(Math.max(1, width - titleW + 1))}╮`)}`
+            : paint("gray", `${"─".repeat(width + 2)}╮`);
+        const top = `${bar()}\n${paint("green", "◇")}  ${titleBar}\n`;
+        const blank = `${bar()}  ${" ".repeat(width + 2)}${paint("gray", "│")}\n`;
+        const body = lines.map(line => {
+            const pad = Math.max(0, width - displayWidth(line));
+            return `${bar()}  ${line}${" ".repeat(pad + 2)}${paint("gray", "│")}\n`;
+        }).join("");
+        const bottom = `${paint("gray", `├${"─".repeat(width + 4)}╯`)}\n`;
+        drawn.write(top + blank + body + blank + bottom);
+    };
     return {
         interactive,
         banner(art, tagline) {
@@ -41,40 +255,134 @@ export function createUi(options = {}) {
             const lines = art.replace(/^\n+|\s+$/gu, "").split("\n").map(line => paint("cyan", line));
             drawn.write(`${lines.join("\n")}\n${tagline ? `${paint("dim", tagline)}\n` : ""}\n`);
         },
-        intro: title => (interactive ? clack.intro(title, common) : plain(title)),
-        outro: message => (interactive ? clack.outro(message, common) : plain(message)),
-        step: message => (interactive ? clack.log.step(message, common) : plain(message)),
-        info: message => (interactive ? clack.log.info(message, common) : plain(message)),
-        warn: message => (interactive ? clack.log.warn(message, common) : plain(`warning: ${message}`)),
-        note: (message, title) => (interactive ? clack.note(message, title, common) : plain(title ? `${title}\n${message}` : message)),
+        intro: title => (interactive ? drawn.write(`${paint("gray", "┌")}  ${title}\n`) : plain(title)),
+        outro: message => (interactive ? drawn.write(`${bar()}\n${paint("gray", "└")}  ${message}\n\n`) : plain(message)),
+        step: message => (interactive ? drawLog(paint("green", "◇"), message) : plain(message)),
+        info: message => (interactive ? drawLog(paint("blue", "●"), message) : plain(message)),
+        warn: message => (interactive ? drawLog(paint("yellow", "▲"), message) : plain(`warning: ${message}`)),
+        note: (message, title) => (interactive ? drawNote(message, title) : plain(title ? `${title}\n${message}` : message)),
         spinner() {
             if (interactive) {
-                const inner = clack.spinner(common);
-                // Clack's spinner holds stdin in raw mode and answers Ctrl+C with process.exit(0),
-                // which skips the caller's cleanup and leaves half-written files behind. Handing
-                // the key back to the terminal makes it a real SIGINT: the spinner erases itself,
-                // the CLI's own handler runs, and a CLI without one still dies as Ctrl+C always has.
-                const onInterrupt = () => {
+                const isTty = Boolean(output.isTTY);
+                let active = false;
+                let cursorHidden = false;
+                let current = "";
+                let frame = 0;
+                let extraRows = 0;
+                let timer;
+                const clearCurrentFrame = () => {
+                    const moveUp = extraRows > 0 ? `\u001b[${extraRows}A` : "";
+                    extraRows = 0;
+                    return `${moveUp}\r\u001b[J`;
+                };
+                const renderFrame = () => {
+                    const prefix = clearCurrentFrame();
+                    const line = `${paint("magenta", SPINNER_FRAMES[frame % SPINNER_FRAMES.length])}  ${current}`;
+                    const cols = getColumns();
+                    extraRows = Math.max(0, wrappedRows(line, cols) - 1);
+                    drawn.write(`${prefix}${line}`);
+                };
+                const stopTimer = () => {
+                    if (timer !== undefined) {
+                        clearInterval(timer);
+                        timer = undefined;
+                    }
+                };
+                const onExit = () => {
+                    if (cursorHidden) {
+                        cursorHidden = false;
+                        output.write("\u001b[?25h");
+                    }
+                };
+                const cleanup = () => {
                     process.off("SIGINT", onInterrupt);
-                    inner.clear();
+                    process.off("SIGTERM", onTerminate);
+                    process.off("exit", onExit);
+                    options.signal?.removeEventListener("abort", onAbort);
+                    stopTimer();
+                    if (cursorHidden) {
+                        cursorHidden = false;
+                        drawn.write("\u001b[?25h");
+                    }
+                };
+                const clearSpinner = () => {
+                    if (!active)
+                        return;
+                    active = false;
+                    const prefix = clearCurrentFrame();
+                    cleanup();
+                    drawn.write(`${prefix}\u001b[1A\r\u001b[J`);
+                };
+                const onAbort = () => {
+                    clearSpinner();
+                };
+                // Native spinner leaves stdin out of raw mode, so Ctrl+C delivers a real SIGINT:
+                // the spinner erases itself, the CLI's own handler runs, and a CLI without one
+                // still dies as Ctrl+C always has.
+                const onInterrupt = () => {
+                    clearSpinner();
                     if (!process.listenerCount("SIGINT"))
                         process.kill(process.pid, "SIGINT");
                 };
-                const end = (finish) => {
-                    process.off("SIGINT", onInterrupt);
-                    finish();
+                const onTerminate = () => {
+                    clearSpinner();
+                    if (!process.listenerCount("SIGTERM"))
+                        process.kill(process.pid, "SIGTERM");
                 };
                 return {
                     start: message => {
-                        inner.start(message);
-                        if (process.stdin.isTTY)
-                            process.stdin.setRawMode(false);
+                        if (active)
+                            clearSpinner();
+                        if (options.signal?.aborted)
+                            return;
+                        active = true;
+                        current = message;
+                        frame = 0;
+                        extraRows = 0;
                         process.prependListener("SIGINT", onInterrupt);
+                        process.prependListener("SIGTERM", onTerminate);
+                        process.on("exit", onExit);
+                        options.signal?.addEventListener("abort", onAbort, { once: true });
+                        drawn.write(`${bar()}\n`);
+                        if (!active)
+                            return;
+                        if (isTty) {
+                            cursorHidden = true;
+                            drawn.write("\u001b[?25l");
+                        }
+                        if (!active)
+                            return;
+                        renderFrame();
+                        if (!active)
+                            return;
+                        timer = setInterval(() => {
+                            frame += 1;
+                            renderFrame();
+                        }, 80);
+                        timer.unref?.();
                     },
-                    message: message => inner.message(message),
-                    stop: message => end(() => inner.stop(message)),
-                    error: message => end(() => inner.error(message)),
-                    clear: () => end(() => inner.clear()),
+                    message: message => {
+                        current = message;
+                        if (active)
+                            renderFrame();
+                    },
+                    stop: message => {
+                        if (!active)
+                            return;
+                        active = false;
+                        const prefix = clearCurrentFrame();
+                        cleanup();
+                        drawn.write(`${prefix}${paint("green", "◇")}  ${message ?? current}\n`);
+                    },
+                    error: message => {
+                        if (!active)
+                            return;
+                        active = false;
+                        const prefix = clearCurrentFrame();
+                        cleanup();
+                        drawn.write(`${prefix}${paint("red", "■")}  ${message ?? current}\n`);
+                    },
+                    clear: () => clearSpinner(),
                 };
             }
             // A pipe is read after the fact: only the outcome of a step is worth a line.
@@ -93,6 +401,7 @@ export function createUi(options = {}) {
             if (!interactive) {
                 throw new CliError("usage", `${message} needs a terminal to choose from ${choices.length} options.`, choices.map(c => c.label).join(", "));
             }
+            const clack = await loadClack();
             // `Option<T>` is conditional on T being primitive, which an open generic cannot resolve.
             const list = choices.map(c => ({ value: c.value, label: c.label, ...(c.hint ? { hint: c.hint } : {}) }));
             const initial = selectOptions.initial !== undefined ? { initialValue: selectOptions.initial } : {};
@@ -119,14 +428,15 @@ export function createUi(options = {}) {
                     drawn.write(`\u001b[${up}A\r\u001b[J`);
                 return BACK;
             }
-            const value = unwrap(picked);
+            const value = unwrap(clack, picked);
             answered.push({ start, end: row });
             return value;
         },
         async confirm(message, confirmOptions = {}) {
             if (!interactive)
                 throw new CliError("usage", `${message} needs a terminal to answer; pass --yes to confirm non-interactively.`);
-            return unwrap(await clack.confirm({ message, initialValue: confirmOptions.initial ?? false, ...common }));
+            const clack = await loadClack();
+            return unwrap(clack, await clack.confirm({ message, initialValue: confirmOptions.initial ?? false, ...common }));
         },
         async text(message, textOptions = {}) {
             if (!interactive) {
@@ -134,6 +444,7 @@ export function createUi(options = {}) {
                     return textOptions.initial;
                 throw new CliError("usage", `${message} needs a terminal to answer.`);
             }
+            const clack = await loadClack();
             const answer = await clack.text({
                 message,
                 ...(textOptions.placeholder !== undefined ? { placeholder: textOptions.placeholder } : {}),
@@ -141,12 +452,13 @@ export function createUi(options = {}) {
                 ...(textOptions.validate ? { validate: (value) => textOptions.validate?.(value ?? "") } : {}),
                 ...common,
             });
-            return unwrap(answer);
+            return unwrap(clack, answer);
         },
         async password(message) {
             if (!interactive)
                 throw new CliError("usage", `${message} needs a terminal to enter a secret.`);
-            return unwrap(await clack.password({ message, ...common }));
+            const clack = await loadClack();
+            return unwrap(clack, await clack.password({ message, ...common }));
         },
         async editor(message, editorOptions = {}) {
             if (!interactive)
@@ -157,7 +469,7 @@ export function createUi(options = {}) {
             const file = join(dir, `message${editorOptions.extension ?? ".md"}`);
             try {
                 writeFileSync(file, editorOptions.initial ?? "", "utf8");
-                clack.log.step(`${message}: opening ${command}, save and close to continue.`, common);
+                drawLog(paint("green", "◇"), `${message}: opening ${command}, save and close to continue.`);
                 // The editor owns the terminal until it exits; a shell lets "code --wait" style values work.
                 const result = spawnSync(`${command} "${file}"`, { stdio: "inherit", shell: true });
                 if (result.status !== 0)
@@ -170,14 +482,37 @@ export function createUi(options = {}) {
         },
     };
 }
+let lastSearchRaw = "";
+let lastSearchMatchers = [];
+function compileSearch(search) {
+    if (search === lastSearchRaw)
+        return lastSearchMatchers;
+    lastSearchRaw = search;
+    const words = search.toLowerCase().split(/\s+/u);
+    const compiled = [];
+    for (let i = 0; i < words.length; i += 1) {
+        const word = words[i];
+        if (!word)
+            continue;
+        compiled.push(/^\d+$/u.test(word) ? new RegExp(`(?<!\\d)${word}`, "u") : word);
+    }
+    lastSearchMatchers = compiled;
+    return compiled;
+}
 // "2086 week 5" should find "FIT2086 · Week 5": each typed word on its own, anywhere in
 // the label or hint. A number starts a run of digits, so "5" finds "Week 5" and "2086"
 // finds "FIT2086", but "5" does not find "Week 15".
 function matchesWords(search, option) {
+    const matchers = compileSearch(search);
+    if (matchers.length === 0)
+        return true;
     const text = `${option.label ?? ""} ${option.hint ?? ""}`.toLowerCase();
-    return search.toLowerCase().split(/\s+/u).filter(Boolean).every(word => /^\d+$/u.test(word)
-        ? new RegExp(`(?<!\\d)${word}`, "u").test(text)
-        : text.includes(word));
+    for (let i = 0; i < matchers.length; i += 1) {
+        const matcher = matchers[i];
+        if (typeof matcher === "string" ? !text.includes(matcher) : !matcher.test(text))
+            return false;
+    }
+    return true;
 }
 // Everything else about the stream (columns, isTTY, resize events) is the real one.
 function trackRows(output, moved) {
@@ -197,7 +532,7 @@ function trackRows(output, moved) {
     });
 }
 /** Ctrl+C or Escape inside a prompt is the person's decision, reported with exit 130 like a signal. */
-function unwrap(value) {
+function unwrap(clack, value) {
     if (clack.isCancel(value))
         throw new CliError("cancelled", "Cancelled.");
     return value;

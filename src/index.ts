@@ -14,3 +14,4 @@ export * from "./ui.js";
 export * from "./theme.js";
 export * from "./operations.js";
 export * from "./operation-command.js";
+export * from "./pool.js";

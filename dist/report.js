@@ -1,5 +1,10 @@
-import { stringify as stringifyYaml } from "yaml";
+import { createRequire } from "node:module";
 import { exitCodeFor, normalizeError } from "./errors.js";
+let yamlStringify;
+function stringifyYaml(value) {
+    yamlStringify ??= createRequire(import.meta.url)("yaml").stringify;
+    return yamlStringify(value);
+}
 export function reportError(error, format) {
     const normalized = normalizeError(error);
     const exitCode = exitCodeFor(normalized.code);
