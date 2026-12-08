@@ -57,7 +57,7 @@ export declare function consentPage(options: ConsentPageOptions): string;
 /** A one-message page in the same style, for errors and dead ends. `backticks` become command chips. */
 export declare function messagePage(title: string, message: string): string;
 /** sha256 of SCRIPT, base64; a test recomputes it. */
-export declare const SCRIPT_HASH = "sha256-KAN0IlD3YFbP9PEr43Rzy7ChYfGlJu8Yv+tKxJsCLak=";
+export declare const SCRIPT_HASH = "sha256-mCsP3Y8CtNeXgRHGMTQMLZF2xKOM0CxuTPoGjOtztYk=";
 /**
  * Headers a consent page wants: no caching, no framing, nothing loaded from elsewhere.
  * No form-action: browsers apply it to the redirect after approval, which leaves for the client.

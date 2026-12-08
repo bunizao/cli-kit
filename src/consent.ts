@@ -141,10 +141,10 @@ export function messagePage(title: string, message: string): string {
   return document(title, `<h1>${escapeHtml(title)}</h1><p class="message">${rich(message)}</p>`);
 }
 
-// Copies a command chip's text, or selects it when the clipboard is refused. Only this exact script may run: its hash is in the CSP.
-const SCRIPT = `document.addEventListener("click",function(e){var b=e.target.closest("[data-copy]");if(!b)return;var done=function(){b.classList.add("done");setTimeout(function(){b.classList.remove("done")},1500)};var select=function(){var r=document.createRange();r.selectNodeContents(b.querySelector("code"));var s=getSelection();s.removeAllRanges();s.addRange(r)};if(navigator.clipboard)navigator.clipboard.writeText(b.getAttribute("data-copy")).then(done,select);else select()})`;
+// Copies a command chip's text, or selects it when the clipboard is refused, and gives instant pending feedback on Allow/Deny submit. Only this exact script may run: its hash is in the CSP.
+const SCRIPT = `document.addEventListener("click",function(e){var b=e.target.closest("[data-copy]");if(!b)return;var done=function(){b.classList.add("done");setTimeout(function(){b.classList.remove("done")},1500)};var select=function(){var r=document.createRange();r.selectNodeContents(b.querySelector("code"));var s=getSelection();s.removeAllRanges();s.addRange(r)};if(navigator.clipboard)navigator.clipboard.writeText(b.getAttribute("data-copy")).then(done,select);else select()});var E=Element.prototype,reset=function(f){E.removeAttribute.call(f,"data-submitting");E.querySelectorAll.call(f,"[data-sub]").forEach(function(n){n.remove()});E.querySelectorAll.call(f,".actions button").forEach(function(b){b.disabled=false;var o=E.getAttribute.call(b,"data-orig");if(o!==null)b.textContent=o})};document.addEventListener("submit",function(e){var f=e.target;if(!(f instanceof HTMLFormElement))return;if(E.hasAttribute.call(f,"data-submitting")){e.preventDefault();return}var s=e.submitter;if(!s||s.name!=="decision"||(s.value!=="approve"&&s.value!=="deny"))return;E.setAttribute.call(f,"data-submitting","1");var h=document.createElement("input");h.type="hidden";h.name=s.name;h.value=s.value;E.setAttribute.call(h,"data-sub","1");Node.prototype.appendChild.call(f,h);E.querySelectorAll.call(f,".actions button").forEach(function(b){if(!E.hasAttribute.call(b,"data-orig"))E.setAttribute.call(b,"data-orig",b.textContent);b.disabled=true});s.textContent=s.value==="deny"?"Denying…":"Allowing…"});window.addEventListener("pageshow",function(){document.querySelectorAll("form[data-submitting]").forEach(reset)})`;
 /** sha256 of SCRIPT, base64; a test recomputes it. */
-export const SCRIPT_HASH = "sha256-KAN0IlD3YFbP9PEr43Rzy7ChYfGlJu8Yv+tKxJsCLak=";
+export const SCRIPT_HASH = "sha256-mCsP3Y8CtNeXgRHGMTQMLZF2xKOM0CxuTPoGjOtztYk=";
 
 /**
  * Headers a consent page wants: no caching, no framing, nothing loaded from elsewhere.
@@ -308,6 +308,7 @@ border:1px solid var(--line);border-radius:7px;padding:5px 7px 5px 8px;margin:0 
 .actions button{font:inherit;font-weight:550;border-radius:12px;padding:11px 14px;border:1px solid var(--primary);background:var(--primary);color:var(--on-primary);
 cursor:pointer;transition:opacity .15s,background .15s}
 .actions button:hover{opacity:.88}
+.actions button:disabled{opacity:.6;cursor:wait}
 .actions button.secondary{background:transparent;color:var(--fg);border-color:var(--line)}
 .actions button.secondary:hover{opacity:1;background:var(--soft)}
 .actions button:focus-visible{outline:none;box-shadow:0 0 0 4px var(--ring)}
