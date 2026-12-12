@@ -378,6 +378,32 @@ The logos come from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT). T
 
 `@bunizao/cli-kit/site-icon` finds the icon the service's own website uses, so the tile shows the real OnTrack, Moodle or Ed logo instead of a letter. `siteIcon(origin)` reads the site's home page and takes its SVG icon, else its largest declared icon, else `/favicon.ico`. It returns a `data:` URI the CSP already allows, or `undefined` when none of those loads as an image. Results are cached per isolate; a failure is retried after five minutes.
 
+## Claude auto-connect
+
+A Claude Team or Enterprise organization can connect its member to a remote MCP server with no sign-in ([Enterprise Managed Auth](https://claude.com/docs/connectors/building/enterprise-managed-auth)). Claude presents a signed identity assertion at the token endpoint with the JWT bearer grant. `@bunizao/cli-kit/auto-connect` checks it for a server with one owner. It uses only fetch and WebCrypto.
+
+The owner sets two values on the server: `AUTO_CONNECT_ISSUER`, the Issuer URL that Claude's Auto-connect setup shows (`https://identity.anthropic.com/issuers/<id>`), and `AUTO_CONNECT_EMAIL`, the address of their Claude account. `autoConnectPolicy(env)` returns null until both are set and well formed; leave the grant out of the metadata until then.
+
+```ts
+import { autoConnectPolicy, verifyClaudeAssertion, JWT_BEARER_GRANT } from "@bunizao/cli-kit/auto-connect";
+
+const policy = autoConnectPolicy(env);
+if (policy && form.get("grant_type") === JWT_BEARER_GRANT) {
+  const result = await verifyClaudeAssertion(String(form.get("assertion")), {
+    policy,
+    audience: issuer,                 // the authorization server metadata's issuer
+    clientId: String(form.get("client_id")),
+    resources: [`${issuer}/mcp`],     // what protected resource metadata publishes
+    requestedResource: form.get("resource") as string | null,
+    replay,                           // claim(iss, jti, expiresAtMs) => true once per jti
+  });
+  if (!result.ok) return Response.json({ error: result.error, error_description: result.description }, { status: 400 });
+  // Issue an access token for result.resource, with no refresh token.
+}
+```
+
+The check runs in the order the Claude docs give: the issuer as an exact string before any key is fetched, keys from the issuer's discovery document only, ES256 or RS256, `typ` `oauth-id-jag+jwt`, a single audience, the client, subject, lifetime, replay, resource, then the owner's email (whole address, case ignored).
+
 ## Files in MCP results
 
 Hosted MCP clients show image blocks to the model but silently drop every other binary resource, so a PDF returned as a `resource` never reaches it. `@bunizao/cli-kit/file-content` turns a downloaded file into content the model can read. Like the consent page, it uses no Node or DOM APIs.
